@@ -18,7 +18,21 @@ pub struct Config {
     pub disable_gpu: bool,
     pub force_modal: bool,
     pub language: Option<String>,
+    pub main_size: WindowSize,
+    /// 没有配置任何子窗口尺寸时为 `None`，由系统决定。
+    pub child_size: Option<WindowSize>,
 }
+
+/// 内容区的（宽, 高），单位为逻辑像素。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowSize {
+    pub initial: (f64, f64),
+    pub min: (f64, f64),
+    pub max: Option<(f64, f64)>,
+}
+
+/// 只限制了宽或高时，另一边使用的上限。
+const SIZE_LIMIT: f64 = 16384.0;
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -38,6 +52,30 @@ impl Config {
             Some(Value::Number(n)) => n.as_f64() != Some(0.0),
             _ => false,
         };
+        let number = |key: &str| {
+            let value: Option<f64> = match map.get(key) {
+                Some(Value::Number(n)) => n.as_f64(),
+                Some(Value::String(s)) => s.trim().parse().ok(),
+                _ => None,
+            };
+            value.filter(|n| *n > 0.0).map(|n| n.min(SIZE_LIMIT))
+        };
+        let main_keys = [
+            "width",
+            "height",
+            "minWidth",
+            "minHeight",
+            "maxWidth",
+            "maxHeight",
+        ];
+        let child_keys = [
+            "childWidth",
+            "childHeight",
+            "childMinWidth",
+            "childMinHeight",
+            "childMaxWidth",
+            "childMaxHeight",
+        ];
         Self {
             name: text("name").unwrap_or_else(|| "TMSWebClient".into()),
             start_url: text("startUrl")
@@ -56,7 +94,37 @@ impl Config {
             disable_gpu: flag("disableGpu"),
             force_modal: flag("forceModal"),
             language: text("language"),
+            main_size: window_size(number, main_keys, (1457.0, 820.0), (800.0, 600.0)),
+            child_size: child_keys
+                .into_iter()
+                .any(|key| number(key).is_some())
+                .then(|| window_size(number, child_keys, (800.0, 600.0), (0.0, 0.0))),
         }
+    }
+}
+
+/// `keys` 依次为启动、最小、最大的宽和高。
+/// 返回值保证最小 ≤ 启动 ≤ 最大，否则 tao 创建窗口时会 panic。
+fn window_size(
+    number: impl Fn(&str) -> Option<f64>,
+    keys: [&str; 6],
+    default: (f64, f64),
+    default_min: (f64, f64),
+) -> WindowSize {
+    let [width, height, min_width, min_height, max_width, max_height] = keys.map(number);
+    let axis = |size: Option<f64>, min: Option<f64>, max: Option<f64>, default: f64, least: f64| {
+        let limit = max.unwrap_or(SIZE_LIMIT);
+        // 默认的最小值要让位于用户配置的更小尺寸。
+        let min = min.unwrap_or(least.min(size.unwrap_or(least)).min(limit));
+        let max = limit.max(min);
+        (size.unwrap_or(default).clamp(min, max), min, max)
+    };
+    let w = axis(width, min_width, max_width, default.0, default_min.0);
+    let h = axis(height, min_height, max_height, default.1, default_min.1);
+    WindowSize {
+        initial: (w.0, h.0),
+        min: (w.1, h.1),
+        max: (max_width.is_some() || max_height.is_some()).then_some((w.2, h.2)),
     }
 }
 
@@ -151,6 +219,29 @@ mod tests {
         assert_eq!(c.port, Some(18001));
         assert_eq!(c.name, "TMSWebClient");
         assert_eq!(c.start_url, "");
+    }
+
+    #[test]
+    fn reads_window_sizes() {
+        let size = |initial, min, max| WindowSize { initial, min, max };
+
+        let c = parse(r#"{"width":0,"maxHeight":-5,"childWidth":"x"}"#);
+        assert_eq!(c.main_size, size((1457.0, 820.0), (800.0, 600.0), None));
+        assert_eq!(c.child_size, None);
+
+        let c = parse(r#"{"width":"600","maxHeight":500,"childMinWidth":900}"#);
+        assert_eq!(
+            c.main_size,
+            size((600.0, 500.0), (600.0, 500.0), Some((SIZE_LIMIT, 500.0)))
+        );
+        assert_eq!(c.child_size, Some(size((900.0, 600.0), (900.0, 0.0), None)));
+
+        // 最小值大于最大值时以最小值为准。
+        let c = parse(r#"{"minWidth":1000,"maxWidth":900,"maxHeight":2000}"#);
+        assert_eq!(
+            c.main_size,
+            size((1000.0, 820.0), (1000.0, 600.0), Some((1000.0, 2000.0)))
+        );
     }
 
     #[test]

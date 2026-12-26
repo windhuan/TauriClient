@@ -79,7 +79,8 @@ fn main() {
                     log::error(&e);
                     app.dialog()
                         .message(format!("{}\n\n{e}", text.config_error))
-                        .title("WebClient")
+                        // 标题为空字符串时 Windows 会显示程序文件名，因此用空格。
+                        .title(" ")
                         .kind(MessageDialogKind::Error)
                         .show(move |_| handle.exit(1));
                     return Ok(());

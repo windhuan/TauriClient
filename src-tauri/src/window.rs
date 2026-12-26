@@ -1,4 +1,4 @@
-use crate::{log, platform, serial, App};
+use crate::{config::WindowSize, log, platform, serial, App};
 use std::{
     collections::HashMap,
     sync::{
@@ -8,8 +8,8 @@ use std::{
 };
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, LogicalPosition, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    Window, WindowEvent, Wry,
+    AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, Window, WindowEvent, Wry,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -93,6 +93,19 @@ fn browser_args(state: &App) -> String {
     args.join(" ")
 }
 
+fn sized(
+    builder: WebviewWindowBuilder<'_, Wry, AppHandle>,
+    size: WindowSize,
+) -> WebviewWindowBuilder<'_, Wry, AppHandle> {
+    let builder = builder
+        .inner_size(size.initial.0, size.initial.1)
+        .min_inner_size(size.min.0, size.min.1);
+    match size.max {
+        Some((width, height)) => builder.max_inner_size(width, height),
+        None => builder,
+    }
+}
+
 /// 会显示远程网页的窗口：注入网页接口，并处理 `window.open` 和下载。
 fn page<'a>(
     app: &'a AppHandle,
@@ -122,7 +135,10 @@ fn page<'a>(
             }
         })
         .on_document_title_changed(|window, title| {
-            if !title.is_empty() {
+            // 本地等待页不显示标题，打开远程网页后才跟随网页标题。
+            if window.url().is_ok_and(|url| is_local(url.as_str())) {
+                let _ = window.set_title("");
+            } else if !title.is_empty() {
                 let _ = window.set_title(&title);
             }
         })
@@ -133,6 +149,10 @@ fn page<'a>(
             if features.position().is_none() {
                 builder = builder.center();
             }
+            if let Some(size) = handle.state::<App>().config.child_size {
+                builder = sized(builder, size);
+            }
+            // 网页在 window.open 中指定的大小优先于配置。
             let child = builder
                 .window_features(features)
                 .title(url.as_str())
@@ -202,10 +222,13 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     app.state::<Windows>()
         .fullscreen
         .store(kiosk, Ordering::SeqCst);
-    let main = page(app, MAIN, WebviewUrl::App("index.html".into()))
-        .title("WebClient")
-        .inner_size(1457.0, 820.0)
-        .min_inner_size(800.0, 600.0)
+    let mut size = app.state::<App>().config.main_size;
+    if kiosk {
+        // 最大尺寸会限制全屏，退出全屏时由 set_fullscreen 设置。
+        size.max = None;
+    }
+    let main = sized(page(app, MAIN, WebviewUrl::App("index.html".into())), size)
+        .title("")
         .center()
         .fullscreen(kiosk)
         .always_on_top(kiosk)
@@ -229,7 +252,7 @@ pub fn open_dialog(
     }
     let text = app.state::<App>().text;
     let window = base(app, label, WebviewUrl::App(page.into()))
-        .title("WebClient")
+        .title("")
         .initialization_script(format!(
             "window.T = {};",
             serde_json::to_string(text).expect("serializable")
@@ -324,7 +347,16 @@ pub fn set_fullscreen(app: &AppHandle, on: bool) -> tauri::Result<()> {
     let Some(main) = app.get_webview_window(MAIN) else {
         return Ok(());
     };
+    // 最大尺寸会限制全屏，因此进入前取消、退出后恢复。
+    let max = app.state::<App>().config.main_size.max;
+    let toggle_max = max.is_some() && on != is_fullscreen(app);
+    if toggle_max && on {
+        main.set_max_size(None::<LogicalSize<f64>>)?;
+    }
     main.set_fullscreen(on)?;
+    if toggle_max && !on {
+        main.set_max_size(max.map(|(width, height)| LogicalSize::new(width, height)))?;
+    }
     if app.state::<App>().config.kiosk_mode {
         for window in app.webview_windows().values() {
             window.set_always_on_top(on)?;
@@ -394,7 +426,8 @@ pub fn confirm_close(app: &AppHandle) {
     let mut dialog = app
         .dialog()
         .message(text.confirm_close)
-        .title("WebClient")
+        // 标题为空字符串时 Windows 会显示程序文件名，因此用空格。
+        .title(" ")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             text.ok.into(),
