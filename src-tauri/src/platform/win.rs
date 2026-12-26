@@ -133,7 +133,7 @@ pub fn setup(window: &WebviewWindow, app: &App) {
             webview.controller().CoreWebView2().and_then(|core| {
                 allow_permissions(&core)?;
                 close_with_page(&core, handle.clone())?;
-                follow_page_fullscreen(&core, handle)?;
+                keep_kiosk_fullscreen(&core, handle)?;
                 trim_context_menu(&core, &webview.environment(), delete_label)
             })
         };
@@ -166,20 +166,22 @@ unsafe fn close_with_page(
     core.add_WindowCloseRequested(&handler, &mut 0)
 }
 
-/// 网页自己调用 `requestFullscreen()` 时，窗口同步进入全屏。
-unsafe fn follow_page_fullscreen(
+/// 网页退出元素全屏时，Tauri 会让窗口一起退出全屏；值守模式下需要恢复。
+unsafe fn keep_kiosk_fullscreen(
     core: &ICoreWebView2,
     window: WebviewWindow,
 ) -> windows::core::Result<()> {
+    if window.label() != crate::window::MAIN || !window.state::<App>().config.kiosk_mode {
+        return Ok(());
+    }
     let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
         let Some(core) = core else { return Ok(()) };
         let mut on = BOOL::default();
         core.ContainsFullScreenElement(&mut on)?;
-        let kiosk =
-            window.label() == crate::window::MAIN && window.state::<App>().config.kiosk_mode;
-        // 值守模式本来就是全屏，网页退出元素全屏时不能带着窗口一起退出。
-        if on.as_bool() || !kiosk {
-            let _ = window.set_fullscreen(on.as_bool());
+        if !on.as_bool() {
+            // Tauri 的退出全屏消息是排队执行的；从其他线程发出，才能排在它后面。
+            let app = window.app_handle().clone();
+            std::thread::spawn(move || crate::window::set_fullscreen(&app, true));
         }
         Ok(())
     }));
