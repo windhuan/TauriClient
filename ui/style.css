@@ -1,0 +1,96 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: #1f2328;
+  background: #fff;
+  font: 14px/1.5 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+}
+
+.center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+}
+
+.center p {
+  margin: 12px 0 0;
+}
+
+.spinner {
+  width: 40px;
+  height: 40px;
+  border: 4px solid #d0d7de;
+  border-top-color: #1f6feb;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+form.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100vh;
+  padding: 16px;
+}
+
+form.find {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+}
+
+input,
+select,
+button {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+
+input,
+select {
+  width: 100%;
+}
+
+button {
+  min-width: 72px;
+  white-space: nowrap;
+}
+
+button.primary {
+  border-color: #1f6feb;
+  background: #1f6feb;
+  color: #fff;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+.error {
+  min-height: 1.5em;
+  margin: 0;
+  color: #cf222e;
+}
+
+.buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: auto;
+}

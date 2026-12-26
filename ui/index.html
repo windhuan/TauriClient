@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>WebClient</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="center">
+    <div class="spinner"></div>
+    <p id="message" class="error"></p>
+    <p id="hint"></p>
+    <script>
+      window.showError = (message, hint) => {
+        document.getElementById('message').textContent = message
+        document.getElementById('hint').textContent = hint
+      }
+    </script>
+  </body>
+</html>

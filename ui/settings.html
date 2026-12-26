@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>WebClient</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <form class="dialog" id="form">
+      <label for="url" data-t="serverAddress"></label>
+      <input id="url" autofocus spellcheck="false" autocomplete="off" placeholder="http://" />
+      <p class="error" id="error"></p>
+      <div class="buttons">
+        <button type="button" id="cancel" data-t="cancel"></button>
+        <button class="primary" data-t="ok"></button>
+      </div>
+    </form>
+    <script src="dialog.js"></script>
+    <script>
+      invoke('get_start_url').then((url) => {
+        $('url').value = url
+        $('url').select()
+      })
+      $('cancel').onclick = closeWindow
+      $('form').onsubmit = (e) => {
+        e.preventDefault()
+        invoke('save_start_url', { url: $('url').value }).catch((error) => {
+          $('error').textContent = error
+        })
+      }
+    </script>
+  </body>
+</html>

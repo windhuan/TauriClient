@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>WebClient 测试页</title>
+    <style>
+      body { font: 14px/1.6 sans-serif; margin: 20px; }
+      fieldset { margin-bottom: 12px; }
+      button { margin: 2px; }
+      pre { background: #f6f8fa; padding: 10px; max-height: 280px; overflow: auto; }
+      iframe { width: 100%; height: 60px; }
+    </style>
+  </head>
+  <body>
+    <h1>WebClient 测试页</h1>
+    <fieldset>
+      <legend>全屏</legend>
+      <button data-run="ipc('isFullScreen')">isFullScreen</button>
+      <button data-run="ipc('launchFullScreen')">launchFullScreen</button>
+      <button data-run="ipc('exitFullScreen')">exitFullScreen</button>
+      <button data-run="document.documentElement.requestFullscreen()">requestFullscreen</button>
+    </fieldset>
+    <fieldset>
+      <legend>窗口</legend>
+      <button data-run="open('/', '_blank', 'width=600,height=400') !== null">普通子窗口</button>
+      <button data-run="open('/', 'modal', 'width=600,height=400') !== null">名为 modal 的子窗口</button>
+      <button data-run="opener ? opener.location.href : '没有 opener'">读取 opener</button>
+      <button data-run="close()">关闭本窗口</button>
+      <a href="/download">下载</a>
+    </fieldset>
+    <fieldset>
+      <legend>浏览器策略</legend>
+      <button data-run="crossOrigin()">跨域请求</button>
+      <button data-run="isSecureContext">安全上下文</button>
+      <button data-run="Notification.requestPermission()">通知权限</button>
+      <button data-run="navigator.language">语言</button>
+      <button data-run="navigator.userAgent">内核</button>
+      <button data-run="typeof require + ' / ' + typeof remote">Node 接口（应为 undefined）</button>
+    </fieldset>
+    <fieldset>
+      <legend>串口</legend>
+      <button data-run="query()">查询</button>
+      <button data-run="choose()">选择并打开（9600）</button>
+      <button data-run="send()">发送 hello</button>
+      <button data-run="closePort()">关闭</button>
+    </fieldset>
+    <fieldset>
+      <legend>右键菜单、查找与 iframe 快捷键</legend>
+      <input value="在这里右键" />
+      <iframe srcdoc="<input value='焦点在 iframe 内时按 F11、Ctrl+P'>"></iframe>
+    </fieldset>
+    <pre id="log"></pre>
+    <script>
+      const log = (...values) => {
+        const text = values.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')
+        document.getElementById('log').prepend(text + '\n')
+      }
+      const ipc = (channel) => window.ipcRenderer.sendSync(channel)
+      const crossOrigin = async () => {
+        const url = `http://${location.hostname}:${Number(location.port) + 2}/no-cors`
+        return (await fetch(url)).text()
+      }
+
+      let port, reader
+      async function query() {
+        window._requestSerialPortInfo_index = 0
+        try {
+          await navigator.serial.requestPort()
+        } catch {
+        } finally {
+          window._requestSerialPortInfo_index = undefined
+        }
+        return window._requestSerialPortInfo_retPorts
+      }
+      async function choose() {
+        port = await navigator.serial.requestPort()
+        await port.open({ baudRate: 9600 })
+        receive()
+        return port.getInfo()
+      }
+      async function receive() {
+        reader = port.readable.getReader()
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done) break
+            log('收到', new TextDecoder().decode(value))
+          }
+        } catch (e) {
+          log('读取中断', String(e))
+        } finally {
+          reader.releaseLock()
+        }
+      }
+      async function send() {
+        const writer = port.writable.getWriter()
+        await writer.write(new TextEncoder().encode('hello\r\n'))
+        writer.releaseLock()
+        return '已发送'
+      }
+      async function closePort() {
+        await reader.cancel()
+        await port.close()
+        return '已关闭'
+      }
+
+      document.addEventListener('click', async (e) => {
+        const code = e.target.dataset?.run
+        if (!code) return
+        try {
+          log(e.target.textContent, '→', (await eval(code)) ?? 'undefined')
+        } catch (error) {
+          log(e.target.textContent, '✗', String(error))
+        }
+      })
+      addEventListener('DOMContentLoaded', () =>
+        setTimeout(() => log('_allowRequestSerialPortInfo =', String(window._allowRequestSerialPortInfo)))
+      )
+    </script>
+  </body>
+</html>

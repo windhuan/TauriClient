@@ -1,0 +1,107 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod config;
+mod i18n;
+mod loader;
+mod log;
+mod platform;
+mod serial;
+mod service;
+mod window;
+
+use std::path::PathBuf;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+/// 启动后不再变化的全局状态。
+pub struct App {
+    pub config: config::Config,
+    pub config_path: PathBuf,
+    pub text: &'static i18n::Text,
+}
+
+fn main() {
+    log::install_panic_hook();
+    let config_path = config::program_dir().join("config.json");
+    let loaded = config::Config::load(&config_path);
+
+    // 提权必须早于单实例检查，否则新旧进程会互相抢占。
+    if loaded.as_ref().is_ok_and(|c| c.runas_admin) && platform::relaunch_elevated() {
+        return;
+    }
+    platform::prepare();
+
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            window::activate(app)
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(window::Windows::default())
+        .manage(loader::Loader::default())
+        .manage(serial::Serial::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::is_fullscreen,
+            commands::set_fullscreen,
+            commands::open_devtools,
+            commands::make_modal,
+            commands::open_settings,
+            commands::get_start_url,
+            commands::save_start_url,
+            #[cfg(target_os = "linux")]
+            commands::open_find,
+            #[cfg(target_os = "linux")]
+            commands::find_text,
+            serial::serial_list,
+            serial::serial_choose,
+            serial::serial_choices,
+            serial::serial_answer,
+            serial::serial_open,
+            serial::serial_read,
+            serial::serial_write,
+            serial::serial_set_signals,
+            serial::serial_get_signals,
+            serial::serial_close,
+            serial::serial_reset,
+        ])
+        .on_window_event(window::on_event)
+        .setup(move |app| {
+            use tauri::Manager;
+            let handle = app.handle().clone();
+            let config = match loaded {
+                Ok(config) => config,
+                Err(e) => {
+                    log::error(&e);
+                    let text = i18n::resolve(None);
+                    app.dialog()
+                        .message(format!("{}\n\n{e}", text.config_error))
+                        .title("WebClient")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
+            if let Err(e) = platform::set_auto_launch(&config.name, config.auto_launch) {
+                log::error(format!("autoLaunch: {e}"));
+            }
+            let text = i18n::resolve(config.language.as_deref());
+            let configured = !config.start_url.is_empty();
+            app.manage(App {
+                config,
+                config_path,
+                text,
+            });
+            let main = window::open_main(&handle)?;
+            loader::watch(&handle, &main);
+            if configured {
+                loader::start(&handle);
+            } else {
+                commands::show_settings(&handle)?;
+            }
+            service::guard(&handle);
+            Ok(())
+        });
+    if let Err(e) = builder.run(tauri::generate_context!()) {
+        log::error(format!("tauri: {e}"));
+        std::process::exit(1);
+    }
+}

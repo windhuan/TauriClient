@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tools",
+  "description": "串口选择框和 Linux 查找条，仅限本地页面。",
+  "windows": ["serial-*", "find-*"],
+  "permissions": [
+    "core:window:allow-close",
+    "allow-serial-choices",
+    "allow-serial-answer",
+    "allow-find-text"
+  ]
+}

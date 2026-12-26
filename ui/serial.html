@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>WebClient</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <form class="dialog" id="form">
+      <label for="port" data-t="selectPort"></label>
+      <select id="port" autofocus></select>
+      <div class="buttons">
+        <button type="button" id="cancel" data-t="cancel"></button>
+        <button class="primary" id="ok" data-t="ok" disabled></button>
+      </div>
+    </form>
+    <script src="dialog.js"></script>
+    <script>
+      invoke('serial_choices').then((ports) => {
+        for (const port of ports) {
+          const name = port.displayName.includes(port.portName)
+            ? port.displayName
+            : `${port.portName} - ${port.displayName}`
+          $('port').add(new Option(name, port.portId))
+        }
+        if (!ports.length) $('port').add(new Option(window.T.noPort))
+        $('port').disabled = $('ok').disabled = !ports.length
+      })
+      $('cancel').onclick = closeWindow
+      $('form').onsubmit = (e) => {
+        e.preventDefault()
+        invoke('serial_answer', { portId: $('port').value })
+      }
+    </script>
+  </body>
+</html>

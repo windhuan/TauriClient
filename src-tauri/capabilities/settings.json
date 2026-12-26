@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "地址设置窗口，仅限本地页面。",
+  "windows": ["settings"],
+  "permissions": ["core:window:allow-close", "allow-get-start-url", "allow-save-start-url"]
+}
