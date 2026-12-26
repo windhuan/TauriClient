@@ -10,7 +10,8 @@
     "build:win": "node packaging/windows/build.mjs",
     "build:win-admin": "node packaging/windows/build.mjs --admin",
     "build:win7": "node packaging/windows/build.mjs --win7",
-    "build:win7-admin": "node packaging/windows/build.mjs --win7 --admin"
+    "build:win7-admin": "node packaging/windows/build.mjs --win7 --admin",
+    "build:linux": "docker build --platform linux/amd64 -t webclient-linux packaging/linux && docker run --rm --platform linux/amd64 -v \"$PWD:/src\" -v webclient-cargo:/opt/cargo/registry webclient-linux bash packaging/linux/build.sh"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.5"

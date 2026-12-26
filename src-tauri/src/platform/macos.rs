@@ -8,7 +8,7 @@ pub fn relaunch_elevated() -> bool {
     false
 }
 
-pub fn prepare() {
+pub fn prepare(_locale: &str) {
     let _ = Command::new("caffeinate")
         .args(["-i", "-w", &std::process::id().to_string()])
         .spawn();
@@ -24,6 +24,6 @@ pub fn watch_navigation(_window: &WebviewWindow, _callback: impl Fn(&str, bool) 
 
 pub fn set_owner(_child: &WebviewWindow, _parent: &WebviewWindow) {}
 
-pub fn block(parent: &WebviewWindow, _child: &WebviewWindow, on: bool) {
+pub fn block(parent: &WebviewWindow, _child: Option<&WebviewWindow>, on: bool) {
     let _ = parent.set_enabled(!on);
 }

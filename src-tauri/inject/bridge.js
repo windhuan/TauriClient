@@ -1,6 +1,5 @@
 (function (env) {
   const isTop = window.top === window
-  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args)
   const report = (e) => console.error('[WebClient]', e)
 
   // ---- 快捷键 ----
@@ -40,6 +39,8 @@
 
   if (!isTop) return
 
+  const client = window.__WEBCLIENT__
+  const invoke = (cmd, args) => client.invoke(cmd, args)
   let fullscreen = env.fullscreen
   let escapes = 0
   let lastEscape = -Infinity
@@ -79,9 +80,14 @@
 
   // ---- 供客户端推送状态 ----
 
-  Object.defineProperty(window, '__WEBCLIENT__', {
-    value: { setFullscreen: (on) => (fullscreen = on) }
-  })
+  client.setFullscreen = (on) => (fullscreen = on)
+
+  // 主页面调用 window.close() 时，与点击关闭按钮一样先确认。
+  const close = window.close
+  window.close = () => {
+    if (client.label === 'main' && !window.opener) invoke('close_client').catch(report)
+    else close.call(window)
+  }
 
   // ---- window.ipcRenderer ----
 
@@ -112,7 +118,8 @@
   document.addEventListener('DOMContentLoaded', () => {
     // 初始值可能已过期：全屏状态会在页面跳转期间变化。
     invoke('is_fullscreen').then((on) => (fullscreen = on), () => {})
-    if (env.main) window._allowRequestSerialPortInfo = true
-    else if (window.name === 'modal') invoke('make_modal').catch(report)
+    if (client.label === 'main') window._allowRequestSerialPortInfo = true
+    // 子窗口的真实标识由客户端在页面开始加载时告知，稍等再读取。
+    if (window.name === 'modal') setTimeout(() => invoke('make_modal').catch(report))
   })
 })

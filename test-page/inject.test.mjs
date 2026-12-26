@@ -6,14 +6,17 @@ import { setImmediate as tick } from 'node:timers/promises'
 const source = (name) => readFileSync(new URL(`../src-tauri/inject/${name}`, import.meta.url), 'utf8')
 
 /** 在模拟的浏览器环境里运行注入脚本。`replies` 按命令名提供返回值或函数。 */
-function load(name, { env = { main: true, fullscreen: false }, replies = {} } = {}) {
+function load(name, { env = { fullscreen: false }, replies = {}, opener } = {}) {
   const calls = []
   let now = 0
+  let closed = 0
   const document = new EventTarget()
   const window = new EventTarget()
   const navigator = {}
   Object.assign(window, {
     top: window,
+    opener,
+    close: () => closed++,
     navigator,
     __TAURI_INTERNALS__: {
       async invoke(cmd, args) {
@@ -23,17 +26,22 @@ function load(name, { env = { main: true, fullscreen: false }, replies = {} } = 
       }
     }
   })
-  new Function('window', 'document', 'navigator', 'performance', `(${source(name)})(${JSON.stringify(env)})`)(
-    window,
-    document,
-    navigator,
-    { now: () => now }
-  )
+  const run = (file, options) =>
+    new Function('window', 'document', 'navigator', 'performance', `(${source(file)})(${JSON.stringify(options)})`)(
+      window,
+      document,
+      navigator,
+      { now: () => now }
+    )
+  run('ipc.js', { label: 'main', shared: Boolean(opener) })
+  run(name, env)
   document.dispatchEvent(new Event('DOMContentLoaded'))
   return {
     window,
     serial: navigator.serial,
-    called: (cmd) => calls.filter(([c]) => c === cmd).map(([, args]) => args),
+    closed: () => closed,
+    called: (cmd) =>
+      calls.filter(([c, args]) => c === cmd && args).map(([, { target, ...args }]) => args),
     advance: (ms) => (now += ms),
     press(code, modifiers = {}) {
       const event = Object.assign(new Event('keydown', { cancelable: true }), { code, ...modifiers })
@@ -192,4 +200,33 @@ test('拔出设备时读取报 NetworkError', async () => {
   const [port] = await serial.getPorts()
   await port.open({ baudRate: 9600 })
   await assert.rejects(port.readable.getReader().read(), { name: 'NetworkError' })
+})
+
+test('共用通道的子窗口经由打开者调用，并带上自己的标识', () => {
+  const parent = load('bridge.js')
+  const child = load('bridge.js', { opener: parent.window })
+  child.window.__WEBCLIENT__.label = 'child-1'
+  child.window.ipcRenderer.sendSync('launchFullScreen')
+  assert.equal(child.called('set_fullscreen').length, 0)
+  assert.deepEqual(parent.called('set_fullscreen'), [{ on: true }])
+})
+
+test('离开页面时释放已打开的串口', async () => {
+  const { window, serial, called } = load('serial.js', {
+    replies: { serial_list: ports, serial_open: 3 }
+  })
+  const [port] = await serial.getPorts()
+  await port.open({ baudRate: 9600 })
+  window.dispatchEvent(new Event('pagehide'))
+  assert.deepEqual(called('serial_close'), [{ id: 3 }])
+})
+
+test('主页面 window.close() 走关闭确认，子窗口直接关闭', () => {
+  const main = load('bridge.js')
+  main.window.close()
+  assert.equal(main.called('close_client').length, 1)
+  const child = load('bridge.js', { opener: main.window })
+  child.window.close()
+  assert.equal(child.closed(), 1)
+  assert.equal(main.called('close_client').length, 1)
 })

@@ -143,8 +143,17 @@ fn list() -> Result<Vec<PortInfo>, String> {
         .into_iter()
         // macOS 每个设备同时有 tty 和 cu 两个节点，只保留 cu。
         .filter(|p| !p.port_name.starts_with("/dev/tty.") || cfg!(not(target_os = "macos")))
+        .filter(|p| !is_phantom(&p.port_name))
         .map(PortInfo::from)
         .collect())
+}
+
+/// Linux 内核会预留一批并不存在的 ttyS 端口，其类型为 0（与 Chromium 的判断一致）。
+fn is_phantom(port: &str) -> bool {
+    port.strip_prefix("/dev/ttyS").is_some_and(|n| {
+        std::fs::read_to_string(format!("/sys/class/tty/ttyS{n}/type"))
+            .is_ok_and(|kind| kind.trim() == "0")
+    })
 }
 
 async fn blocking<T: Send + 'static>(
@@ -163,8 +172,10 @@ pub async fn serial_list() -> Result<Vec<PortInfo>, String> {
 pub async fn serial_choose(
     app: AppHandle,
     window: WebviewWindow,
+    target: String,
     allowed: Vec<String>,
 ) -> Result<Option<String>, String> {
+    let window = window::caller(&window, &target);
     let mut ports = blocking(list).await?;
     ports.retain(|p| allowed.contains(&p.port_id));
     let label = app.state::<Windows>().next_label("serial");
@@ -217,7 +228,7 @@ pub async fn serial_open(
     let owner = window.label().to_string();
     blocking(move || {
         let hardware = options.flow_control == "hardware";
-        let mut port = serialport::new(port_id, options.baud_rate)
+        let builder = serialport::new(port_id, options.baud_rate)
             .data_bits(match options.data_bits {
                 7 => DataBits::Seven,
                 _ => DataBits::Eight,
@@ -237,8 +248,15 @@ pub async fn serial_open(
                 FlowControl::None
             })
             .timeout(Duration::from_millis(200))
-            .dtr_on_open(true)
+            .dtr_on_open(true);
+        // 上一个页面的串口可能正在释放，稍等后再试一次。
+        let mut port = builder
+            .clone()
             .open()
+            .or_else(|_| {
+                thread::sleep(Duration::from_millis(300));
+                builder.open()
+            })
             .map_err(|e| e.to_string())?;
         // Chromium 打开串口时会同时拉高 DTR 和 RTS，部分设备依赖它供电。
         if !hardware {
@@ -374,17 +392,6 @@ pub async fn serial_close(app: AppHandle, window: WebviewWindow, id: u32) -> Res
     .await
 }
 
-/// 新页面加载时调用，关闭上一个页面遗留的串口。
-#[tauri::command]
-pub async fn serial_reset(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    let ports = take_owned(&app, window.label());
-    blocking(move || {
-        ports.into_iter().for_each(shut);
-        Ok(())
-    })
-    .await
-}
-
 fn take_owned(app: &AppHandle, owner: &str) -> Vec<Arc<OpenPort>> {
     let serial = app.state::<Serial>();
     let mut open = serial.open.lock().unwrap();
@@ -404,7 +411,7 @@ fn shut(port: Arc<OpenPort>) {
     }
 }
 
-/// 窗口销毁时释放它的串口和未完成的选择框。
+/// 窗口销毁或跳转到新页面时，释放它的串口和未完成的选择框。
 pub fn release(app: &AppHandle, label: &str) {
     app.state::<Serial>().choices.lock().unwrap().remove(label);
     for port in take_owned(app, label) {

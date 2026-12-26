@@ -18,13 +18,18 @@ pub async fn set_fullscreen(app: AppHandle, on: bool) -> Result {
 }
 
 #[tauri::command]
-pub async fn open_devtools(window: WebviewWindow) {
-    window.open_devtools();
+pub async fn open_devtools(window: WebviewWindow, target: String) {
+    window::caller(&window, &target).open_devtools();
 }
 
 #[tauri::command]
-pub async fn make_modal(app: AppHandle, window: WebviewWindow) {
-    window::make_modal(&app, &window);
+pub async fn make_modal(app: AppHandle, window: WebviewWindow, target: String) {
+    window::make_modal(&app, &window::caller(&window, &target));
+}
+
+#[tauri::command]
+pub async fn close_client(app: AppHandle) {
+    window::confirm_close(&app);
 }
 
 #[tauri::command]
@@ -68,7 +73,8 @@ mod find {
 
     /// 标签格式为 `find-<目标窗口>`。
     #[tauri::command]
-    pub async fn open_find(app: AppHandle, window: WebviewWindow) -> Result {
+    pub async fn open_find(app: AppHandle, window: WebviewWindow, target: String) -> Result {
+        let window = window::caller(&window, &target);
         let target = window.label();
         window::open_dialog(
             &app,

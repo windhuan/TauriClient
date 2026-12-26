@@ -34,9 +34,9 @@ pub fn run_hidden(
         .stderr(Stdio::null())
         // 独立进程组，客户端退出时服务不受影响。
         .process_group(0);
-    if let Ok(app_dir) = std::env::var("APPDIR") {
+    if let Ok(runtime) = std::env::var("WEBCLIENT_RUNTIME") {
         for (key, value) in std::env::vars() {
-            match without_app_dir(&value, &app_dir) {
+            match without_runtime(&value, &runtime) {
                 Some(rest) if rest.is_empty() => command.env_remove(key),
                 Some(rest) => command.env(key, rest),
                 None => &mut command,
@@ -46,13 +46,13 @@ pub fn run_hidden(
     command.status().map(|_| ())
 }
 
-/// AppImage 会把自带的库路径写进环境变量，服务程序继承后可能加载错误的库。
+/// Linux 启动脚本会把自带的库路径写进环境变量，服务程序继承后可能加载错误的库。
 #[cfg(unix)]
-fn without_app_dir(value: &str, app_dir: &str) -> Option<String> {
-    value.contains(app_dir).then(|| {
+fn without_runtime(value: &str, runtime: &str) -> Option<String> {
+    value.contains(runtime).then(|| {
         value
             .split(':')
-            .filter(|part| !part.contains(app_dir) && !part.is_empty())
+            .filter(|part| !part.contains(runtime) && !part.is_empty())
             .collect::<Vec<_>>()
             .join(":")
     })
@@ -63,12 +63,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_app_dir_from_environment() {
-        let strip = |v| without_app_dir(v, "/tmp/.mount_x");
+    fn strips_runtime_from_environment() {
+        let strip = |v| without_runtime(v, "/opt/app/runtime");
         assert_eq!(strip("/usr/bin:/bin"), None);
-        assert_eq!(strip("/tmp/.mount_x/lib:"), Some("".into()));
+        assert_eq!(strip("/opt/app/runtime/lib:"), Some("".into()));
         assert_eq!(
-            strip("/tmp/.mount_x/bin:/usr/bin:/bin").as_deref(),
+            strip("/opt/app/runtime/bin:/usr/bin:/bin").as_deref(),
             Some("/usr/bin:/bin")
         );
     }

@@ -105,15 +105,20 @@ pub fn normalize_url(input: &str) -> Option<String> {
     Some(url)
 }
 
+/// 用户启动的程序。Linux 上是启动脚本，由它设置好运行库路径。
+pub fn executable() -> PathBuf {
+    std::env::var_os("WEBCLIENT_LAUNCHER")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_default()
+}
+
 /// `config.json`、`bin/`、`userData/` 所在目录。
 pub fn program_dir() -> PathBuf {
     if cfg!(dev) {
         return Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     }
-    let exe = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_default();
+    let exe = executable();
     let mut dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     if cfg!(target_os = "macos") && dir.ends_with("Contents/MacOS") {
         dir = dir.join("../../..");

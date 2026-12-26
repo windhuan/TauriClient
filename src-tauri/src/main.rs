@@ -29,7 +29,9 @@ fn main() {
     if loaded.as_ref().is_ok_and(|c| c.runas_admin) && platform::relaunch_elevated() {
         return;
     }
-    platform::prepare();
+    let language = loaded.as_ref().ok().and_then(|c| c.language.clone());
+    let text = i18n::resolve(language.as_deref());
+    platform::prepare(text.locale);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -45,6 +47,7 @@ fn main() {
             commands::open_devtools,
             commands::make_modal,
             commands::open_settings,
+            commands::close_client,
             commands::get_start_url,
             commands::save_start_url,
             #[cfg(target_os = "linux")]
@@ -61,7 +64,6 @@ fn main() {
             serial::serial_set_signals,
             serial::serial_get_signals,
             serial::serial_close,
-            serial::serial_reset,
         ])
         .on_window_event(window::on_event)
         .setup(move |app| {
@@ -71,7 +73,6 @@ fn main() {
                 Ok(config) => config,
                 Err(e) => {
                     log::error(&e);
-                    let text = i18n::resolve(None);
                     app.dialog()
                         .message(format!("{}\n\n{e}", text.config_error))
                         .title("WebClient")
@@ -83,7 +84,6 @@ fn main() {
             if let Err(e) = platform::set_auto_launch(&config.name, config.auto_launch) {
                 log::error(format!("autoLaunch: {e}"));
             }
-            let text = i18n::resolve(config.language.as_deref());
             let configured = !config.start_url.is_empty();
             app.manage(App {
                 config,

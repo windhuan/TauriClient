@@ -5,7 +5,7 @@ use webview2_com::{
     take_pwstr, ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
     CustomItemSelectedEventHandler, ExecuteScriptCompletedHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    PermissionRequestedEventHandler,
+    PermissionRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PWSTR},
@@ -54,7 +54,7 @@ pub fn relaunch_elevated() -> bool {
     started
 }
 
-pub fn prepare() {
+pub fn prepare(_locale: &str) {
     // 阻止系统挂起，不阻止关屏；状态随主线程结束而解除。
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
     // 可选：程序目录下放有固定版 WebView2 时优先使用。
@@ -132,6 +132,7 @@ pub fn setup(window: &WebviewWindow, app: &App) {
         let result = unsafe {
             webview.controller().CoreWebView2().and_then(|core| {
                 allow_permissions(&core)?;
+                close_with_page(&core, handle.clone())?;
                 follow_page_fullscreen(&core, handle)?;
                 trim_context_menu(&core, &webview.environment(), delete_label)
             })
@@ -151,6 +152,18 @@ unsafe fn allow_permissions(core: &ICoreWebView2) -> windows::core::Result<()> {
         None => Ok(()),
     }));
     core.add_PermissionRequested(&handler, &mut 0)
+}
+
+/// 网页调用 `window.close()` 时 wry 只销毁网页控件，窗口需要自行关闭。
+unsafe fn close_with_page(
+    core: &ICoreWebView2,
+    window: WebviewWindow,
+) -> windows::core::Result<()> {
+    let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        let _ = window.close();
+        Ok(())
+    }));
+    core.add_WindowCloseRequested(&handler, &mut 0)
 }
 
 /// 网页自己调用 `requestFullscreen()` 时，窗口同步进入全屏。
@@ -267,7 +280,7 @@ pub fn set_owner(child: &WebviewWindow, parent: &WebviewWindow) {
     }
 }
 
-pub fn block(parent: &WebviewWindow, _child: &WebviewWindow, on: bool) {
+pub fn block(parent: &WebviewWindow, _child: Option<&WebviewWindow>, on: bool) {
     if let Some(parent) = hwnd(parent) {
         let _ = unsafe { EnableWindow(parent, !on) };
     }

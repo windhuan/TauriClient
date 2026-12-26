@@ -11,13 +11,8 @@
     return
   }
 
-  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args)
+  const invoke = (cmd, args) => window.__WEBCLIENT__.invoke(cmd, args)
   const fail = (name, message) => new DOMException(String(message), name)
-
-  // 上一个页面可能没有关闭串口，等清理完再允许打开。
-  let ready
-  const reset = () => (ready ??= invoke('serial_reset').catch(() => {}))
-  document.addEventListener('DOMContentLoaded', reset)
 
   class SerialPort extends EventTarget {
     #info
@@ -65,7 +60,6 @@
       }
       this.#opening = true
       try {
-        await reset()
         this.#id = await invoke('serial_open', {
           portId: this.#info.portId,
           options: { baudRate, dataBits, stopBits, parity, flowControl }
@@ -145,6 +139,11 @@
       await invoke('serial_close', { id })
     }
 
+    abandon() {
+      if (this.#id !== null) invoke('serial_close', { id: this.#id }).catch(() => {})
+      this.#id = null
+    }
+
     #requireOpen() {
       if (this.#id === null) throw fail('InvalidStateError', 'The port is not open.')
       return this.#id
@@ -173,6 +172,11 @@
       known.delete(this.#info.portId)
     }
   }
+
+  // 子窗口可能借用打开者的通道，客户端无法得知它已关闭，因此离开时主动释放。
+  window.addEventListener('pagehide', () => {
+    for (const port of known.values()) port.abandon()
+  })
 
   // 同一设备始终对应同一个 SerialPort 对象。
   const known = new Map()

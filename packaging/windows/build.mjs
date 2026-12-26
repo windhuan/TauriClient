@@ -52,7 +52,7 @@ if (win7) {
 
 const env = {
   WEBCLIENT_ADMIN: admin ? '1' : '0',
-  // 静态链接运行库，目标机无需安装 VC++ 运行库。
+  // 完全静态链接运行库，目标机无需安装 VC++ 运行库，见 build.rs。
   RUSTFLAGS: '-C target-feature=+crt-static'
 }
 const args = ['tauri', 'build', '--target', target, '--config', JSON.stringify(config)]

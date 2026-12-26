@@ -8,13 +8,14 @@ use std::{
 };
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
-    Wry,
+    AppHandle, LogicalPosition, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    Window, WindowEvent, Wry,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub const MAIN: &str = "main";
 
+const IPC: &str = include_str!("../inject/ipc.js");
 const BRIDGE: &str = include_str!("../inject/bridge.js");
 const SERIAL: &str = include_str!("../inject/serial.js");
 
@@ -59,6 +60,10 @@ fn base<'a>(
         .data_directory(crate::config::program_dir().join("userData"))
         .additional_browser_args(&browser_args(&state))
         .zoom_hotkeys_enabled(true)
+        .initialization_script(format!(
+            "({IPC})({});",
+            serde_json::json!({ "label": label, "shared": cfg!(not(windows)) })
+        ))
 }
 
 fn browser_args(state: &App) -> String {
@@ -67,6 +72,8 @@ fn browser_args(state: &App) -> String {
         // 后两项避免新版内核拦截网页访问本机服务。
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests".to_string(),
         "--disable-web-security".into(),
+        // 与旧版一致：HTTPS 页面也可以请求 HTTP 接口。
+        "--allow-running-insecure-content".into(),
         "--ignore-certificate-errors".into(),
         "--no-proxy-server".into(),
         "--autoplay-policy=no-user-gesture-required".into(),
@@ -93,7 +100,6 @@ fn page<'a>(
     url: WebviewUrl,
 ) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
     let env = serde_json::json!({
-        "main": label == MAIN,
         "find": cfg!(target_os = "linux"),
         "fullscreen": app.state::<Windows>().fullscreen.load(Ordering::SeqCst),
     });
@@ -102,15 +108,34 @@ fn page<'a>(
     let builder = base(app, label, url)
         .initialization_script_for_all_frames(format!("({BRIDGE})({env});"))
         .initialization_script_for_all_frames(format!("({SERIAL})({env});"))
+        .on_page_load(|window, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                serial::release(window.app_handle(), window.label());
+                // WebKit 子窗口运行的是打开者的脚本，需要告知它自己的标识。
+                let _ = window.eval(format!(
+                    "if (window.__WEBCLIENT__) __WEBCLIENT__.label = {:?}",
+                    window.label()
+                ));
+            } else if window.label() == MAIN && !window.is_visible().unwrap_or(true) {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        })
+        .on_document_title_changed(|window, title| {
+            if !title.is_empty() {
+                let _ = window.set_title(&title);
+            }
+        })
         .on_new_window(move |url, features| {
             let label = handle.state::<Windows>().next_label("child");
             let blank = WebviewUrl::External("about:blank".parse().expect("valid url"));
-            let child = page(&handle, &label, blank)
+            let mut builder = page(&handle, &label, blank);
+            if features.position().is_none() {
+                builder = builder.center();
+            }
+            let child = builder
                 .window_features(features)
                 .title(url.as_str())
-                .on_document_title_changed(|window, title| {
-                    let _ = window.set_title(&title);
-                })
                 .build();
             match child {
                 Ok(window) => {
@@ -185,12 +210,6 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .fullscreen(kiosk)
         .always_on_top(kiosk)
         .visible(false)
-        .on_page_load(|window, payload| {
-            if payload.event() == PageLoadEvent::Finished && !window.is_visible().unwrap_or(true) {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        })
         .build()?;
     platform::setup(&main, &app.state::<App>());
     Ok(main)
@@ -216,7 +235,10 @@ pub fn open_dialog(
             serde_json::to_string(text).expect("serializable")
         ))
         .inner_size(size.0, size.1)
-        .resizable(false)
+        // GTK 会忽略不可调整窗口的指定大小，因此 Linux 上改用上下限固定。
+        .min_inner_size(size.0, size.1)
+        .max_inner_size(size.0, size.1)
+        .resizable(cfg!(target_os = "linux"))
         .maximizable(false)
         .minimizable(false)
         .center()
@@ -226,8 +248,32 @@ pub fn open_dialog(
         make_modal(app, &window);
     } else if let Some(parent) = app.get_webview_window(opener) {
         platform::set_owner(&window, &parent);
+        // 查找条贴着页面右上角，避免挡住内容。
+        let scale = parent.scale_factor()?;
+        let corner = parent.inner_position()?.to_logical::<f64>(scale);
+        let width = parent.inner_size()?.to_logical::<f64>(scale).width;
+        window.set_position(LogicalPosition::new(
+            corner.x + width - size.0 - 24.0,
+            corner.y,
+        ))?;
     }
     window.set_focus()
+}
+
+/// 实际发起调用的窗口。WebKit 子窗口借用打开者的通道，需要由 `target` 指明自己；
+/// 只接受确实存在的子窗口。
+pub fn caller(window: &WebviewWindow, target: &str) -> WebviewWindow {
+    let app = window.app_handle();
+    let known = app
+        .state::<Windows>()
+        .openers
+        .lock()
+        .unwrap()
+        .contains_key(target);
+    known
+        .then(|| app.get_webview_window(target))
+        .flatten()
+        .unwrap_or_else(|| window.clone())
 }
 
 pub fn make_modal(app: &AppHandle, child: &WebviewWindow) {
@@ -246,7 +292,7 @@ pub fn make_modal(app: &AppHandle, child: &WebviewWindow) {
     if previous.is_none() {
         let _ = child.set_minimizable(false);
         platform::set_owner(child, &parent);
-        platform::block(&parent, child, true);
+        platform::block(&parent, Some(child), true);
     }
 }
 
@@ -262,11 +308,9 @@ fn release_modal(app: &AppHandle, label: &str) {
         }
         parent
     };
-    if let (Some(parent), Some(child)) = (
-        app.get_webview_window(&parent),
-        app.get_webview_window(label),
-    ) {
-        platform::block(&parent, &child, false);
+    // 网页调用 window.close() 时，子窗口此刻可能已经不存在。
+    if let Some(parent) = app.get_webview_window(&parent) {
+        platform::block(&parent, app.get_webview_window(label).as_ref(), false);
         let _ = parent.set_focus();
     }
 }
@@ -338,7 +382,7 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-fn confirm_close(app: &AppHandle) {
+pub fn confirm_close(app: &AppHandle) {
     if app
         .state::<Windows>()
         .confirming
