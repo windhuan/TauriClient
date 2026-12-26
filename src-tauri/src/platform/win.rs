@@ -1,4 +1,4 @@
-use crate::{config, log, App};
+use crate::{config, i18n::Text, log, App};
 use std::{ffi::c_void, io, path::Path};
 use tauri::{Manager, WebviewWindow};
 use webview2_com::{
@@ -22,7 +22,10 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::EnableWindow,
             Shell::{IsUserAnAdmin, ShellExecuteW},
-            WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT, SW_HIDE, SW_SHOWNORMAL},
+            WindowsAndMessaging::{
+                MessageBoxW, SetWindowLongPtrW, GWLP_HWNDPARENT, MB_ICONERROR, SW_HIDE,
+                SW_SHOWNORMAL,
+            },
         },
     },
 };
@@ -62,6 +65,23 @@ pub fn prepare(_locale: &str) {
     if runtime.join("msedgewebview2.exe").exists() {
         std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", runtime);
     }
+}
+
+/// 系统没有 WebView2 时提示用户安装。须在 `prepare` 之后调用，否则找不到固定版。
+pub fn webview_missing(text: &Text) -> bool {
+    let Err(e) = tauri::webview_version() else {
+        return false;
+    };
+    log::error(format!("WebView2: {e}"));
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text.webview_missing),
+            w!("WebClient"),
+            MB_ICONERROR,
+        )
+    };
+    true
 }
 
 pub fn set_auto_launch(name: &str, on: bool) -> Result<(), String> {

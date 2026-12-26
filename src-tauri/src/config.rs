@@ -105,12 +105,8 @@ pub fn normalize_url(input: &str) -> Option<String> {
     Some(url)
 }
 
-/// 用户启动的程序。Linux 上是启动脚本，由它设置好运行库路径。
 pub fn executable() -> PathBuf {
-    std::env::var_os("WEBCLIENT_LAUNCHER")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_default()
+    std::env::current_exe().unwrap_or_default()
 }
 
 /// `config.json`、`bin/`、`userData/` 所在目录。

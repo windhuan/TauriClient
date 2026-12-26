@@ -5,18 +5,18 @@
 - [部署说明](docs/部署说明.md)：安装、配置、常见问题
 - [网页迁移说明](docs/网页迁移说明.md)：网页接口，以及与 Electron 版的差异
 - [验证清单](docs/验证清单.md)：在目标机上逐项确认
-- [构建环境清单](docs/构建环境.md)：开发机上安装的工具、下载的文件和清理方法
+- [构建环境](docs/构建环境.md)：重新打包时要安装的工具和卸载方法
 
 ## 支持平台
 
-| 平台 | 内核 | 产物 |
+| 平台 | 使用的系统内核 | 产物 |
 |---|---|---|
-| Windows 10 / 11 x64 | 系统 WebView2，自动更新 | `WebClient-*-win10-x64-setup.exe` |
-| Windows 7 SP1 / 8.1 x64 | WebView2 109（最后支持 Win7 的版本） | `WebClient-*-win7-x64-setup.exe` |
-| Linux x64，glibc ≥ 2.29 | 自带 WebKitGTK 2.50 | `WebClient-*-linux-x64.tar.gz` |
+| Windows 7 SP1 / 8.1 / 10 / 11 x64 | WebView2，Win7 / 8.1 须用 109 版 | `WebClient-*-win7-11-x64.zip` |
+| Debian 11 / 12、Ubuntu 22.04 x64 | WebKitGTK 4.0 接口，版本 ≥ 2.42 | `WebClient-*-debian11-12-ubuntu22.04-x64.tar.gz` |
+| Debian 13、Ubuntu 24.04 / 26.04 x64 | WebKitGTK 4.1 接口 | `WebClient-*-debian13-ubuntu24.04-26.04-x64.tar.gz` |
 | macOS | 系统 WebKit | 仅供开发调试 |
 
-Windows 另有始终以管理员身份运行的 `-admin` 版。
+发布包解压即用，**不带浏览器内核**，目标机需先安装，见[部署说明](docs/部署说明.md)。
 
 ## 开发
 
@@ -32,20 +32,18 @@ npm run dev          # 启动客户端，读取项目根目录的 config.json
 ## 打包
 
 ```bash
-npm run build:win          # Win10/11
-npm run build:win-admin
-npm run build:win7         # Win7/8.1
-npm run build:win7-admin
-npm run build:linux        # 需要 Docker
+npm run build:win
+npm run build:linux        # 需要 Docker，依次打新旧系统两个包
 ```
 
-产物在 `dist/`。Windows 安装包可以在 Windows 上构建，也可以在 macOS / Linux 上交叉编译，后者需要 LLVM、LLD、NSIS（`brew install llvm lld makensis`）和 [cargo-xwin](https://github.com/rust-cross/cargo-xwin)。cargo-xwin 会下载微软的 SDK，使用即表示接受其许可条款。
+产物在 `dist/`。Windows 包可以在 Windows 上构建，也可以在 macOS / Linux 上交叉编译，后者需要 LLVM、LLD（`brew install llvm lld`）和 [cargo-xwin](https://github.com/rust-cross/cargo-xwin)。cargo-xwin 会下载微软的 SDK，使用即表示接受其许可条款。
 
 ## 依赖版本不能随意升级
 
 Tauri 固定为 2.11.6、Rust 固定为 1.77.2，这是最后一组支持 Win7 的版本。更新依赖后，务必确认 `cargo build` 仍能用 1.77.2 通过：
 
 ```bash
+rustup toolchain install stable --profile minimal    # 只在更新依赖时需要
 CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable update --manifest-path src-tauri/Cargo.toml
 ```
 

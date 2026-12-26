@@ -32,6 +32,10 @@ fn main() {
     let language = loaded.as_ref().ok().and_then(|c| c.language.clone());
     let text = i18n::resolve(language.as_deref());
     platform::prepare(text.locale);
+    #[cfg(windows)]
+    if platform::webview_missing(text) {
+        return;
+    }
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {

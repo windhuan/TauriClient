@@ -1,4 +1,4 @@
-# Linux 构建环境：glibc 2.31，产物可在麒麟 V10、Ubuntu 20.04、Debian 11 及更新系统上运行。
+# 旧系统包的构建环境：glibc 2.31，WebKitGTK 4.0 接口，用于 Debian 11 / 12 和 Ubuntu 22.04。
 #
 # Tauri 2 要求 WebKitGTK 的 4.1 接口，Debian 11 只有 4.0（版本为较新的 2.50）。
 # 两者的 WebKit 接口相同，区别仅在于依赖 libsoup 3 还是 libsoup 2，
