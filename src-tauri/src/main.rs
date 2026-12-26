@@ -104,8 +104,16 @@ fn main() {
             service::guard(&handle);
             Ok(())
         });
-    if let Err(e) = builder.run(tauri::generate_context!()) {
-        log::error(format!("tauri: {e}"));
-        std::process::exit(1);
+    match builder.build(tauri::generate_context!()) {
+        // 关闭和改地址后重启都会经过这里，且早于新进程启动。
+        Ok(app) => app.run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                service::stop();
+            }
+        }),
+        Err(e) => {
+            log::error(format!("tauri: {e}"));
+            std::process::exit(1);
+        }
     }
 }

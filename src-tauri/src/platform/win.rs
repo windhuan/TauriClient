@@ -1,5 +1,11 @@
 use crate::{config, i18n::Text, log, App};
-use std::{ffi::c_void, io, path::Path};
+use std::{
+    ffi::c_void,
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::Path,
+    sync::OnceLock,
+};
 use tauri::{Manager, WebviewWindow};
 use webview2_com::{
     take_pwstr, ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
@@ -8,15 +14,21 @@ use webview2_com::{
     PermissionRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::{
-    core::{w, Interface, BOOL, HSTRING, PWSTR},
+    core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HWND},
+        Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, HANDLE, HWND},
         System::{
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
             Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED},
             Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
             Threading::{
-                CreateProcessW, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE,
-                PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+                CreateProcessW, ResumeThread, TerminateProcess, WaitForSingleObject,
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE,
+                PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
             },
         },
         UI::{
@@ -112,37 +124,112 @@ pub fn set_auto_launch(name: &str, on: bool) -> Result<(), String> {
     status.ok().map_err(|e| e.to_string())
 }
 
-/// 启动程序并等待其退出。标准库不能隐藏图形程序的窗口，因此直接调用系统接口。
-pub fn run_hidden(program: &Path, arg: &str, dir: &Path) -> io::Result<()> {
-    let mut command: Vec<u16> = format!("\"{}\" {arg}", program.display())
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let startup = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        dwFlags: STARTF_USESHOWWINDOW,
-        wShowWindow: SW_HIDE.0 as u16,
+/// 随客户端退出而结束的后台程序。
+pub struct Process(OwnedHandle);
+
+impl Process {
+    /// 标准库不能隐藏图形程序的窗口，因此直接调用系统接口。
+    pub fn start(program: &Path, arg: &str, dir: &Path) -> io::Result<Self> {
+        let mut command: Vec<u16> = format!("\"{}\" {arg}", program.display())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESHOWWINDOW,
+            wShowWindow: SW_HIDE.0 as u16,
+            ..Default::default()
+        };
+        let mut info = PROCESS_INFORMATION::default();
+        let mut create = |flags: PROCESS_CREATION_FLAGS| unsafe {
+            CreateProcessW(
+                &HSTRING::from(program),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                // 先挂起，加入 Job 后再运行，它启动的子进程才会一并归入。
+                CREATE_NO_WINDOW | CREATE_SUSPENDED | flags,
+                None,
+                &HSTRING::from(dir),
+                &startup,
+                &mut info,
+            )
+        };
+        // Win7 的 Job 不能嵌套，需要先脱离客户端所在的 Job；不允许脱离时会拒绝访问。
+        if let Err(e) = create(CREATE_BREAKAWAY_FROM_JOB) {
+            if e.code() != ERROR_ACCESS_DENIED.to_hresult() {
+                return Err(e.into());
+            }
+            create(PROCESS_CREATION_FLAGS(0))?;
+        }
+        let (process, thread) = unsafe {
+            (
+                Self(OwnedHandle::from_raw_handle(info.hProcess.0)),
+                OwnedHandle::from_raw_handle(info.hThread.0),
+            )
+        };
+        if let Some(job) = job() {
+            if let Err(e) = unsafe { AssignProcessToJobObject(job, raw(&process.0)) } {
+                log::error(format!("{}: job: {e}", program.display()));
+            }
+        }
+        if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
+            let e = io::Error::last_os_error();
+            process.stop(true);
+            return Err(e);
+        }
+        Ok(process)
+    }
+
+    pub fn wait(&self) {
+        unsafe { WaitForSingleObject(raw(&self.0), INFINITE) };
+    }
+
+    /// 隐藏的程序收不到关闭消息，只能强制结束。
+    pub fn stop(&self, _force: bool) {
+        unsafe {
+            if let Some(job) = job() {
+                let _ = TerminateJobObject(job, 1);
+            }
+            // 没能加入 Job 时仍需单独结束。
+            let _ = TerminateProcess(raw(&self.0), 1);
+        }
+    }
+}
+
+fn raw(handle: &OwnedHandle) -> HANDLE {
+    HANDLE(handle.as_raw_handle())
+}
+
+/// 句柄保留到客户端结束时由系统关闭，因此客户端崩溃或被强制结束时，其中的进程也会结束。
+fn job() -> Option<HANDLE> {
+    static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+    JOB.get_or_init(|| {
+        unsafe { create_job() }
+            .map_err(|e| log::error(format!("job: {e}")))
+            .ok()
+    })
+    .as_ref()
+    .map(raw)
+}
+
+unsafe fn create_job() -> windows::core::Result<OwnedHandle> {
+    let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, PCWSTR::null())?.0);
+    let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    let mut process = PROCESS_INFORMATION::default();
-    unsafe {
-        CreateProcessW(
-            &HSTRING::from(program),
-            Some(PWSTR(command.as_mut_ptr())),
-            None,
-            None,
-            false,
-            CREATE_NO_WINDOW,
-            None,
-            &HSTRING::from(dir),
-            &startup,
-            &mut process,
-        )?;
-        WaitForSingleObject(process.hProcess, INFINITE);
-        let _ = CloseHandle(process.hThread);
-        let _ = CloseHandle(process.hProcess);
-    }
-    Ok(())
+    SetInformationJobObject(
+        raw(&job),
+        JobObjectExtendedLimitInformation,
+        &limits as *const _ as *const c_void,
+        std::mem::size_of_val(&limits) as u32,
+    )?;
+    Ok(job)
 }
 
 pub fn setup(window: &WebviewWindow, app: &App) {

@@ -14,25 +14,7 @@ pub use macos::*;
 #[cfg(windows)]
 pub use win::*;
 
-/// 启动程序并等待其退出。
 #[cfg(unix)]
-pub fn run_hidden(
-    program: &std::path::Path,
-    arg: &str,
-    dir: &std::path::Path,
-) -> std::io::Result<()> {
-    use std::{
-        os::unix::process::CommandExt,
-        process::{Command, Stdio},
-    };
-    Command::new(program)
-        .arg(arg)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // 独立进程组，客户端退出时服务不受影响。
-        .process_group(0)
-        .status()
-        .map(|_| ())
-}
+mod unix;
+#[cfg(unix)]
+pub use unix::*;
