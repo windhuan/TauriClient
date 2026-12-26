@@ -129,11 +129,13 @@ pub struct Process(OwnedHandle);
 
 impl Process {
     /// 标准库不能隐藏图形程序的窗口，因此直接调用系统接口。
-    pub fn start(program: &Path, arg: &str, dir: &Path) -> io::Result<Self> {
-        let mut command: Vec<u16> = format!("\"{}\" {arg}", program.display())
-            .encode_utf16()
-            .chain([0])
-            .collect();
+    pub fn start(program: &Path, args: &[String], dir: &Path) -> io::Result<Self> {
+        let mut command = format!("\"{}\"", program.display());
+        for arg in args {
+            command.push(' ');
+            command.push_str(&quote(arg));
+        }
+        let mut command: Vec<u16> = command.encode_utf16().chain([0]).collect();
         let startup = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
             dwFlags: STARTF_USESHOWWINDOW,
@@ -196,6 +198,30 @@ impl Process {
             let _ = TerminateProcess(raw(&self.0), 1);
         }
     }
+}
+
+/// 按 C 运行库的规则转义，使含空格、引号的参数原样到达对方程序。
+fn quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.into();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(slashes + 1));
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+        out.push(c);
+    }
+    // 结尾的反斜杠要加倍，否则会转义掉收尾的引号。
+    out.push_str(&"\\".repeat(slashes));
+    out.push('"');
+    out
 }
 
 fn raw(handle: &OwnedHandle) -> HANDLE {
@@ -392,5 +418,19 @@ pub fn set_owner(child: &WebviewWindow, parent: &WebviewWindow) {
 pub fn block(parent: &WebviewWindow, _child: Option<&WebviewWindow>, on: bool) {
     if let Some(parent) = hwnd(parent) {
         let _ = unsafe { EnableWindow(parent, !on) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote;
+
+    #[test]
+    fn quotes_arguments() {
+        assert_eq!(quote("--debug"), "--debug");
+        assert_eq!(quote(r"C:\a\"), r"C:\a\");
+        assert_eq!(quote(""), r#""""#);
+        assert_eq!(quote(r"D:\my logs\"), r#""D:\my logs\\""#);
+        assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
     }
 }

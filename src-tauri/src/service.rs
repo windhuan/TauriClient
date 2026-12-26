@@ -35,10 +35,11 @@ pub fn guard(app: &AppHandle) {
     if cfg!(windows) && !config.bin_file.to_ascii_lowercase().ends_with(".exe") {
         program.as_mut_os_string().push(".exe");
     }
+    let args = config.bin_args.clone();
     thread::spawn(move || loop {
         if !listening(port) {
             // 运行期间阻塞在这里，退出后再重新计时。
-            if let Err(e) = run(&program, &port.to_string(), &dir) {
+            if let Err(e) = run(&program, &args, &dir) {
                 log::error(format!("{}: {e}", program.display()));
             }
         }
@@ -47,13 +48,13 @@ pub fn guard(app: &AppHandle) {
 }
 
 /// 启动服务并等待其退出。
-fn run(program: &Path, arg: &str, dir: &Path) -> io::Result<()> {
+fn run(program: &Path, args: &[String], dir: &Path) -> io::Result<()> {
     let process = {
         let mut state = STATE.lock().unwrap();
         if state.stopping {
             return Ok(());
         }
-        let process = Arc::new(platform::Process::start(program, arg, dir)?);
+        let process = Arc::new(platform::Process::start(program, args, dir)?);
         state.running = Some(process.clone());
         process
     };
@@ -97,12 +98,18 @@ mod tests {
 
     #[test]
     fn stop_ends_service_and_prevents_restart() {
-        let (program, arg) = if cfg!(windows) {
-            (r"C:\Windows\System32\ping.exe", "-n 60 127.0.0.1")
+        let (program, args): (_, &[&str]) = if cfg!(windows) {
+            (
+                r"C:\Windows\System32\ping.exe",
+                &["-n", "60", "127.0.0.1"],
+            )
         } else {
-            ("/bin/sleep", "60")
+            ("/bin/sleep", &["60"])
         };
-        let start = move || run(Path::new(program), arg, &std::env::temp_dir());
+        let start = move || {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            run(Path::new(program), &args, &std::env::temp_dir())
+        };
         let began = Instant::now();
 
         let service = thread::spawn(start);

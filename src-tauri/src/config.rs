@@ -11,6 +11,8 @@ pub struct Config {
     /// 已规范化；空字符串表示尚未配置。
     pub start_url: String,
     pub bin_file: String,
+    /// 传给服务程序的全部参数；不会自动附加端口。
+    pub bin_args: Vec<String>,
     pub port: Option<u16>,
     pub kiosk_mode: bool,
     pub auto_launch: bool,
@@ -82,6 +84,13 @@ impl Config {
                 .and_then(|u| normalize_url(&u))
                 .unwrap_or_default(),
             bin_file: text("binFile").unwrap_or_default(),
+            bin_args: match map.get("binArgs") {
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), Into::into))
+                    .collect(),
+                _ => Vec::new(),
+            },
             port: match map.get("port") {
                 Some(Value::Number(n)) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
                 Some(Value::String(s)) => s.trim().parse().ok(),
@@ -219,6 +228,13 @@ mod tests {
         assert_eq!(c.port, Some(18001));
         assert_eq!(c.name, "TMSWebClient");
         assert_eq!(c.start_url, "");
+    }
+
+    #[test]
+    fn reads_bin_args() {
+        let c = parse(r#"{"binArgs":["--log","D:\\my logs",3,""]}"#);
+        assert_eq!(c.bin_args, ["--log", r"D:\my logs", "3", ""]);
+        assert!(parse("{}").bin_args.is_empty());
     }
 
     #[test]

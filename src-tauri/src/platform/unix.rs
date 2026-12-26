@@ -9,10 +9,10 @@ use std::{
 pub struct Process(Child);
 
 impl Process {
-    pub fn start(program: &Path, arg: &str, dir: &Path) -> io::Result<Self> {
+    pub fn start(program: &Path, args: &[String], dir: &Path) -> io::Result<Self> {
         let mut command = Command::new(program);
         command
-            .arg(arg)
+            .args(args)
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
