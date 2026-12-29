@@ -95,6 +95,8 @@ fn main() {
                 config_path,
                 text,
             });
+            // 创建窗口较慢，先在后台启动服务。
+            service::guard(&handle);
             let main = window::open_main(&handle)?;
             loader::watch(&handle, &main);
             if configured {
@@ -102,7 +104,6 @@ fn main() {
             } else {
                 commands::show_settings(&handle)?;
             }
-            service::guard(&handle);
             Ok(())
         });
     match builder.build(tauri::generate_context!()) {

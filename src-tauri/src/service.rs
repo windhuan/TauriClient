@@ -11,6 +11,8 @@ use tauri::{AppHandle, Manager};
 
 const INTERVAL: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+/// Windows 连接本机未监听的端口时会重试约 2 秒才报告拒绝，因此用短超时。
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 
 struct State {
     stopping: bool,
@@ -86,9 +88,7 @@ fn listening(port: u16) -> bool {
         IpAddr::V6(Ipv6Addr::LOCALHOST),
     ]
     .into_iter()
-    .any(|ip| {
-        TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(1)).is_ok()
-    })
+    .any(|ip| TcpStream::connect_timeout(&SocketAddr::new(ip, port), CONNECT_TIMEOUT).is_ok())
 }
 
 #[cfg(test)]
