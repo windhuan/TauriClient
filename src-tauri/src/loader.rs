@@ -1,9 +1,12 @@
-use crate::{log, platform, window, App};
+use crate::{log, platform, service, window, App};
 use std::{
-    net::{TcpStream, ToSocketAddrs},
-    sync::atomic::{AtomicU32, AtomicU8, Ordering},
+    net::{IpAddr, TcpStream, ToSocketAddrs},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        OnceLock,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, Url};
 
@@ -11,13 +14,13 @@ const WAITING: u8 = 0;
 const NAVIGATING: u8 = 1;
 const LOADED: u8 = 2;
 
-/// 从第几次失败起显示错误提示。
-const SHOW_ERROR_AFTER: u32 = 7;
+/// 从首次连接起，持续失败多久后显示错误提示。
+const SHOW_ERROR_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Loader {
     phase: AtomicU8,
-    failures: AtomicU32,
+    started: OnceLock<Instant>,
 }
 
 /// 反复检测服务器，可连接后打开 `startUrl`。
@@ -25,11 +28,17 @@ pub fn start(app: &AppHandle) {
     let Ok(url) = app.state::<App>().config.start_url.parse::<Url>() else {
         return;
     };
+    app.state::<Loader>().started.get_or_init(Instant::now);
+    let interval = if is_loopback(&url) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(1)
+    };
     let app = app.clone();
     thread::spawn(move || {
         while !reachable(&url) {
-            record_failure(&app, &url);
-            thread::sleep(Duration::from_secs(1));
+            report_failure(&app, &url);
+            thread::sleep(interval);
         }
         app.state::<Loader>()
             .phase
@@ -64,19 +73,15 @@ pub fn on_navigation(app: &AppHandle, url: &str, ok: bool) {
         }
         thread::sleep(Duration::from_secs(1));
         if let Ok(url) = app.state::<App>().config.start_url.parse() {
-            record_failure(&app, &url);
+            report_failure(&app, &url);
         }
         start(&app);
     });
 }
 
-fn record_failure(app: &AppHandle, url: &Url) {
-    let count = app
-        .state::<Loader>()
-        .failures
-        .fetch_add(1, Ordering::SeqCst)
-        + 1;
-    if count < SHOW_ERROR_AFTER {
+fn report_failure(app: &AppHandle, url: &Url) {
+    let loader = app.state::<Loader>();
+    if loader.started.get_or_init(Instant::now).elapsed() < SHOW_ERROR_AFTER {
         return;
     }
     let text = app.state::<App>().text;
@@ -89,14 +94,30 @@ fn record_failure(app: &AppHandle, url: &Url) {
     }
 }
 
+/// 去掉 IPv6 地址的方括号。
+fn host(url: &Url) -> Option<&str> {
+    url.host_str()
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+}
+
+fn is_loopback(url: &Url) -> bool {
+    host(url).is_some_and(|host| {
+        host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
 fn reachable(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
+    let Some(host) = host(url) else {
         return false;
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = url.port_or_known_default().unwrap_or(80);
+    let timeout = if is_loopback(url) {
+        service::CONNECT_TIMEOUT
+    } else {
+        Duration::from_secs(3)
+    };
     (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
-        addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())
+        addrs.any(|a| TcpStream::connect_timeout(&a, timeout).is_ok())
     })
 }
 
@@ -120,5 +141,15 @@ mod tests {
         assert!(reachable(&url));
         drop(listener);
         assert!(!reachable(&url));
+    }
+
+    #[test]
+    fn recognizes_loopback_hosts() {
+        let check = |url: &str| is_loopback(&url.parse().unwrap());
+        assert!(check("http://localhost:8080/x"));
+        assert!(check("http://127.0.0.1:8080"));
+        assert!(check("http://[::1]:8080"));
+        assert!(!check("http://192.168.1.10:8080"));
+        assert!(!check("http://localhost.example.com"));
     }
 }
