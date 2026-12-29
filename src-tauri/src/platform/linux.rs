@@ -1,6 +1,12 @@
 use crate::{config, log, App};
 use gtk::{glib::translate::ToGlibPtr, prelude::*};
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    ffi::OsStr,
+    fs, io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 use tauri::{LogicalPosition, LogicalSize, WebviewWindow};
 use webkit2gtk::{
     ContextMenuAction, ContextMenuExt, ContextMenuItemExt, FindControllerExt, FindOptions,
@@ -35,6 +41,35 @@ fn prevent_sleep() {
     if let Err(e) = result {
         log::error(format!("systemd-inhibit: {e}"));
     }
+}
+
+pub fn process_running(name: &str) -> io::Result<bool> {
+    let name = OsStr::new(name);
+    // 内核只保留进程名的前 15 字节。
+    let short = &name.as_bytes()[..name.len().min(15)];
+    for entry in fs::read_dir("/proc")? {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let dir = entry.path();
+        if fs::read_link(dir.join("exe")).is_ok_and(|exe| exe.file_name() == Some(name)) {
+            return Ok(true);
+        }
+        // 其他用户的进程读不到 `exe`，脚本的 `exe` 是解释器；改用进程名加命令行确认。
+        let (Ok(comm), Ok(cmdline)) = (fs::read(dir.join("comm")), fs::read(dir.join("cmdline")))
+        else {
+            continue;
+        };
+        // 脚本路径排在解释器及其参数之后。
+        let mut args = cmdline.split(|b| *b == 0).take(3);
+        if comm.strip_suffix(b"\n") == Some(short)
+            && args.any(|arg| Path::new(OsStr::from_bytes(arg)).file_name() == Some(name))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn set_auto_launch(name: &str, on: bool) -> Result<(), String> {

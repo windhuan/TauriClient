@@ -10,10 +10,8 @@ pub struct Config {
     pub name: String,
     /// 已规范化；空字符串表示尚未配置。
     pub start_url: String,
-    pub bin_file: String,
-    /// 传给服务程序的全部参数；不会自动附加端口。
-    pub bin_args: Vec<String>,
-    pub port: Option<u16>,
+    /// 无法使用的配置项保留为 `Err`，内容是要写入日志的原因。
+    pub services: Vec<Result<Service, String>>,
     pub kiosk_mode: bool,
     pub auto_launch: bool,
     pub runas_admin: bool,
@@ -23,6 +21,15 @@ pub struct Config {
     pub main_size: WindowSize,
     /// 没有配置任何子窗口尺寸时为 `None`，由系统决定。
     pub child_size: Option<WindowSize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    pub bin_file: String,
+    /// 传给服务程序的全部参数；不会自动附加端口。
+    pub bin_args: Vec<String>,
+    /// 未配置时改为按进程名判断服务是否已运行。
+    pub port: Option<u16>,
 }
 
 /// 内容区的（宽, 高），单位为逻辑像素。
@@ -83,20 +90,7 @@ impl Config {
             start_url: text("startUrl")
                 .and_then(|u| normalize_url(&u))
                 .unwrap_or_default(),
-            bin_file: text("binFile").unwrap_or_default(),
-            bin_args: match map.get("binArgs") {
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|v| v.as_str().map_or_else(|| v.to_string(), Into::into))
-                    .collect(),
-                _ => Vec::new(),
-            },
-            port: match map.get("port") {
-                Some(Value::Number(n)) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
-                Some(Value::String(s)) => s.trim().parse().ok(),
-                _ => None,
-            }
-            .filter(|p| *p != 0),
+            services: read_services(map),
             kiosk_mode: flag("kioskMode"),
             auto_launch: flag("autoLaunch"),
             runas_admin: flag("runasAdmin"),
@@ -110,6 +104,103 @@ impl Config {
                 .then(|| window_size(number, child_keys, (800.0, 600.0), (0.0, 0.0))),
         }
     }
+}
+
+impl Service {
+    fn parse(item: &Value) -> Result<Self, String> {
+        let bin_file = item
+            .get("binFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("missing binFile")?;
+        let bin_args = match item.get("binArgs") {
+            Some(Value::Array(args)) => args
+                .iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), Into::into))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let port: Option<u16> = match item.get("port") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            Some(value) => {
+                let port = match value {
+                    Value::Number(n) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
+                    Value::String(s) => s.trim().parse().ok(),
+                    _ => None,
+                };
+                Some(port.ok_or("invalid port")?).filter(|p| *p != 0)
+            }
+        };
+        Ok(Self {
+            bin_file: bin_file.into(),
+            bin_args,
+            port,
+        })
+    }
+
+    /// 相对于 `bin` 的程序路径；Windows 上补全省略的 `.exe`。
+    pub fn program(&self) -> PathBuf {
+        let mut program = self.bin_file.clone();
+        if cfg!(windows) && !program.to_ascii_lowercase().ends_with(".exe") {
+            program.push_str(".exe");
+        }
+        program.into()
+    }
+
+    /// Windows 的进程名不区分大小写，统一为小写。
+    pub fn process_name(&self) -> String {
+        let program = self.program();
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        if cfg!(windows) {
+            name.to_lowercase()
+        } else {
+            name.into_owned()
+        }
+    }
+
+    /// 两项无法区分时返回原因，否则其中一项会被误认为已运行。
+    fn conflict(&self, other: &Self) -> Option<String> {
+        match (self.port, other.port) {
+            (Some(a), Some(b)) => {
+                (a == b).then(|| format!("port {a} is already used by another service"))
+            }
+            _ => (self.process_name() == other.process_name())
+                .then(|| "port is required when a program is listed more than once".into()),
+        }
+    }
+}
+
+fn read_services(map: &Map<String, Value>) -> Vec<Result<Service, String>> {
+    let mut services: Vec<Result<Service, String>> = Vec::new();
+    let legacy = map.get("binFile").and_then(Value::as_str);
+    if legacy.is_some_and(|s| !s.trim().is_empty()) {
+        services.push(Err(
+            "binFile/binArgs/port are no longer supported, use services".into(),
+        ));
+    }
+    let items = match map.get("services") {
+        None | Some(Value::Null) => return services,
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            services.push(Err("services: expected an array".into()));
+            return services;
+        }
+    };
+    for (index, item) in items.iter().enumerate() {
+        let service = Service::parse(item)
+            .and_then(|service| {
+                let mut accepted = services.iter().flatten();
+                match accepted.find_map(|other| service.conflict(other)) {
+                    Some(reason) => Err(reason),
+                    None => Ok(service),
+                }
+            })
+            .map_err(|e| format!("services[{index}]: {e}"));
+        services.push(service);
+    }
+    services
 }
 
 /// `keys` 依次为启动、最小、最大的宽和高。
@@ -222,19 +313,84 @@ mod tests {
 
     #[test]
     fn accepts_quoted_values() {
-        let c = parse(r#"{"disableGpu":"false","kioskMode":"true","port":"18001"}"#);
+        let c = parse(r#"{"disableGpu":"false","kioskMode":"true"}"#);
         assert!(!c.disable_gpu);
         assert!(c.kiosk_mode);
-        assert_eq!(c.port, Some(18001));
         assert_eq!(c.name, "TMSWebClient");
         assert_eq!(c.start_url, "");
     }
 
     #[test]
-    fn reads_bin_args() {
-        let c = parse(r#"{"binArgs":["--log","D:\\my logs",3,""]}"#);
-        assert_eq!(c.bin_args, ["--log", r"D:\my logs", "3", ""]);
-        assert!(parse("{}").bin_args.is_empty());
+    fn reads_services() {
+        let c = parse(
+            r#"{"services":[
+                {"binFile":" print ","binArgs":["--log","D:\\my logs",3,""],"port":"18001"},
+                {"binFile":"print","port":18002},
+                {"binFile":"tools/scale"},
+                {"binFile":"card","port":0}
+            ]}"#,
+        );
+        let service = |bin_file: &str, bin_args: &[&str], port| -> Result<Service, String> {
+            Ok(Service {
+                bin_file: bin_file.into(),
+                bin_args: bin_args.iter().map(|a| a.to_string()).collect(),
+                port,
+            })
+        };
+        assert_eq!(
+            c.services,
+            [
+                service("print", &["--log", r"D:\my logs", "3", ""], Some(18001)),
+                service("print", &[], Some(18002)),
+                service("tools/scale", &[], None),
+                service("card", &[], None),
+            ]
+        );
+        let name = c.services[2].as_ref().unwrap().process_name();
+        assert_eq!(name, if cfg!(windows) { "scale.exe" } else { "scale" });
+        assert!(parse("{}").services.is_empty());
+    }
+
+    #[test]
+    fn skips_invalid_services() {
+        let c = parse(
+            r#"{"services":[
+                {"port":18001},
+                {"binFile":"a","port":70000},
+                {"binFile":"a","port":"x"},
+                "a",
+                {"binFile":"a","port":18001},
+                {"binFile":"b","port":18001},
+                {"binFile":"a"},
+                {"binFile":"b"}
+            ]}"#,
+        );
+        let errors: Vec<_> = c
+            .services
+            .iter()
+            .filter_map(|s| s.as_ref().err().map(String::as_str))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                "services[0]: missing binFile",
+                "services[1]: invalid port",
+                "services[2]: invalid port",
+                "services[3]: missing binFile",
+                "services[5]: port 18001 is already used by another service",
+                "services[6]: port is required when a program is listed more than once",
+            ]
+        );
+        assert!(c.services[4].is_ok() && c.services[7].is_ok());
+        assert!(parse(r#"{"services":{}}"#).services[0].is_err());
+    }
+
+    #[test]
+    fn reports_legacy_service_fields() {
+        let c = parse(r#"{"binFile":"print","port":18001}"#);
+        assert_eq!(c.services.len(), 1);
+        let error = c.services[0].as_ref().unwrap_err();
+        assert!(error.contains("use services"), "{error}");
     }
 
     #[test]

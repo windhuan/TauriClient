@@ -16,8 +16,14 @@ use webview2_com::{
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, HANDLE, HWND},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, HWND,
+        },
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_LIMIT_INFORMATION,
@@ -178,7 +184,8 @@ impl Process {
         }
         if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
             let e = io::Error::last_os_error();
-            process.stop(true);
+            // 不能用 `stop`：它会结束整个 Job，连带其他服务。
+            let _ = unsafe { TerminateProcess(raw(&process.0), 1) };
             return Err(e);
         }
         Ok(process)
@@ -189,6 +196,7 @@ impl Process {
     }
 
     /// 隐藏的程序收不到关闭消息，只能强制结束。
+    /// 所有服务共用一个 Job，会一并结束，因此只在客户端退出时调用。
     pub fn stop(&self, _force: bool) {
         unsafe {
             if let Some(job) = job() {
@@ -196,6 +204,31 @@ impl Process {
             }
             // 没能加入 Job 时仍需单独结束。
             let _ = TerminateProcess(raw(&self.0), 1);
+        }
+    }
+}
+
+/// `name` 须为小写并带扩展名。
+pub fn process_running(name: &str) -> io::Result<bool> {
+    unsafe {
+        let snapshot =
+            OwnedHandle::from_raw_handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?.0);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = Process32FirstW(raw(&snapshot), &mut entry);
+        while found.is_ok() {
+            let file = entry.szExeFile.split(|c| *c == 0).next().unwrap_or_default();
+            // 已退出但句柄未关闭的进程没有线程，不算在运行。
+            if entry.cntThreads > 0 && String::from_utf16_lossy(file).to_lowercase() == name {
+                return Ok(true);
+            }
+            found = Process32NextW(raw(&snapshot), &mut entry);
+        }
+        match found {
+            Err(e) if e.code() != ERROR_NO_MORE_FILES.to_hresult() => Err(e.into()),
+            _ => Ok(false),
         }
     }
 }
