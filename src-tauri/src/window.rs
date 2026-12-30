@@ -6,9 +6,9 @@ use crate::{
     platform, serial, App,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, Ordering},
         Condvar, Mutex,
     },
     thread,
@@ -32,7 +32,8 @@ pub struct Windows {
     /// 模态子窗口 → 被它阻塞的窗口。
     modals: Mutex<HashMap<String, String>>,
     next_id: AtomicU32,
-    confirming: AtomicBool,
+    /// 正在等待确认关闭的页面窗口。
+    confirming: Mutex<HashSet<String>>,
     /// 首批页面是否已打开。持有这把锁才能打开页面，以免重复打开。
     started: Mutex<bool>,
     on_started: Condvar,
@@ -649,7 +650,7 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
     match event {
         WindowEvent::CloseRequested { api, .. } if is_root(label) => {
             api.prevent_close();
-            request_close(app, label);
+            confirm_close(app, label);
         }
         // Windows 上必须先恢复父窗口再销毁子窗口，否则焦点会跑到其他程序。
         WindowEvent::CloseRequested { .. } => release_modal(app, label),
@@ -679,17 +680,6 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-/// 关闭窗口所属的页面窗口；它是最后一个时，确认后退出客户端。
-pub fn request_close(app: &AppHandle, label: &str) {
-    let windows = app.state::<Windows>();
-    let root = windows.root(label);
-    if windows.unregister(&root) {
-        destroy(app, &root);
-    } else {
-        confirm_close(app, root);
-    }
-}
-
 /// 先关子窗口再关页面窗口，否则子窗口会失去归属。
 fn destroy(app: &AppHandle, root: &str) {
     for label in app.state::<Windows>().family(root) {
@@ -699,12 +689,12 @@ fn destroy(app: &AppHandle, root: &str) {
     }
 }
 
-fn confirm_close(app: &AppHandle, root: String) {
-    if app
-        .state::<Windows>()
-        .confirming
-        .swap(true, Ordering::SeqCst)
-    {
+/// 确认后关闭窗口所属的页面窗口；它是最后一个时退出客户端。
+pub fn confirm_close(app: &AppHandle, label: &str) {
+    let windows = app.state::<Windows>();
+    let root = windows.root(label);
+    // 已确认的窗口可能还没来得及消失，不再询问。
+    if windows.page(&root).is_none() || !windows.confirming.lock().unwrap().insert(root.clone()) {
         return;
     }
     let text = app.state::<App>().text;
@@ -723,14 +713,13 @@ fn confirm_close(app: &AppHandle, root: String) {
     }
     let app = app.clone();
     dialog.show(move |confirmed| {
-        app.state::<Windows>()
-            .confirming
-            .store(false, Ordering::SeqCst);
+        let windows = app.state::<Windows>();
+        windows.confirming.lock().unwrap().remove(&root);
         if !confirmed {
             return;
         }
-        // 确认期间可能又打开了其他页面。
-        if app.state::<Windows>().unregister(&root) {
+        // 确认期间其他窗口可能已打开或关闭，此时再判断是不是最后一个。
+        if windows.unregister(&root) {
             destroy(&app, &root);
         } else {
             app.exit(0);

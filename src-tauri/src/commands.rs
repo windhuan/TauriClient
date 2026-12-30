@@ -40,7 +40,7 @@ pub async fn make_modal(app: AppHandle, window: WebviewWindow, target: String) {
 
 #[tauri::command]
 pub async fn close_client(app: AppHandle, window: WebviewWindow, target: String) {
-    window::request_close(&app, window::caller(&window, &target).label());
+    window::confirm_close(&app, window::caller(&window, &target).label());
 }
 
 /// 修改窗口所属页面的地址。
