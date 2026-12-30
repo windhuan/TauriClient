@@ -1,6 +1,8 @@
 use serde_json::{Map, Value};
 use std::{
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
 };
 use tauri::Url;
@@ -290,6 +292,16 @@ pub fn program_dir() -> PathBuf {
     dir
 }
 
+/// 单实例检查以应用标识区分客户端，加上目录后，不同目录可以同时运行。
+pub fn instance_id(base: &str, dir: &Path) -> String {
+    // 同一目录可能有不同写法，如大小写或符号链接。
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.into());
+    let mut hasher = DefaultHasher::new();
+    dir.hash(&mut hasher);
+    // Linux 的 D-Bus 名称各段不能以数字开头，因此加 `d`。
+    format!("{base}.d{:016x}", hasher.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +426,19 @@ mod tests {
             c.main_size,
             size((1000.0, 820.0), (1000.0, 600.0), Some((1000.0, 2000.0)))
         );
+    }
+
+    #[test]
+    fn instance_id_depends_on_directory() {
+        let root = std::env::temp_dir().join(format!("webclient-instance-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let id = |dir: &Path| instance_id("com.test", dir);
+        assert_eq!(id(&a), id(&b.join("..").join("a")));
+        assert_ne!(id(&a), id(&b));
+        assert!(id(&a).starts_with("com.test.d"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

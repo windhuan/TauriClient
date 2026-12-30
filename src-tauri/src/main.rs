@@ -106,7 +106,10 @@ fn main() {
             }
             Ok(())
         });
-    match builder.build(tauri::generate_context!()) {
+    let mut context: tauri::Context = tauri::generate_context!();
+    let identifier = &mut context.config_mut().identifier;
+    *identifier = config::instance_id(identifier, &config::program_dir());
+    match builder.build(context) {
         // 关闭和改地址后重启都会经过这里，且早于新进程启动。
         Ok(app) => app.run(|_, event| {
             if let tauri::RunEvent::Exit = event {
