@@ -42,6 +42,7 @@ pub fn guard(app: &AppHandle) {
 
 fn watch(service: &config::Service, dir: &Path) {
     let program = dir.join("bin").join(service.program());
+    let dir = program.parent().unwrap_or(dir);
     let name = service.process_name();
     // 日志只去掉连续的重复内容，多个服务交替报错时须各自去重。
     let mut last_error: Option<String> = None;
