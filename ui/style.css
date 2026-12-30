@@ -88,6 +88,11 @@ button:disabled {
   color: #cf222e;
 }
 
+.notice {
+  margin: 0;
+  color: #59636e;
+}
+
 .buttons {
   display: flex;
   gap: 8px;

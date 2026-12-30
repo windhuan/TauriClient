@@ -82,10 +82,13 @@
 
   client.setFullscreen = (on) => (fullscreen = on)
 
-  // 主页面调用 window.close() 时，与点击关闭按钮一样先确认。
+  // 页面窗口的标识以 main- 开头，其余是网页打开的子窗口。
+  const isRoot = () => client.label.startsWith('main-')
+
+  // 页面窗口调用 window.close() 时，与点击关闭按钮一样处理。
   const close = window.close
   window.close = () => {
-    if (client.label === 'main' && !window.opener) invoke('close_client').catch(report)
+    if (isRoot() && !window.opener) invoke('close_client').catch(report)
     else close.call(window)
   }
 
@@ -118,7 +121,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     // 初始值可能已过期：全屏状态会在页面跳转期间变化。
     invoke('is_fullscreen').then((on) => (fullscreen = on), () => {})
-    if (client.label === 'main') window._allowRequestSerialPortInfo = true
+    if (isRoot()) window._allowRequestSerialPortInfo = true
     // 子窗口的真实标识由客户端在页面开始加载时告知，稍等再读取。
     if (window.name === 'modal') setTimeout(() => invoke('make_modal').catch(report))
   })

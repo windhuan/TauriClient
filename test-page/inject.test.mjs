@@ -6,7 +6,7 @@ import { setImmediate as tick } from 'node:timers/promises'
 const source = (name) => readFileSync(new URL(`../src-tauri/inject/${name}`, import.meta.url), 'utf8')
 
 /** 在模拟的浏览器环境里运行注入脚本。`replies` 按命令名提供返回值或函数。 */
-function load(name, { env = { fullscreen: false }, replies = {}, opener } = {}) {
+function load(name, { env = { fullscreen: false }, replies = {}, opener, label = 'main-0' } = {}) {
   const calls = []
   let now = 0
   let closed = 0
@@ -33,7 +33,7 @@ function load(name, { env = { fullscreen: false }, replies = {}, opener } = {}) 
       navigator,
       { now: () => now }
     )
-  run('ipc.js', { label: 'main', shared: Boolean(opener) })
+  run('ipc.js', { label, shared: Boolean(opener) })
   run(name, env)
   document.dispatchEvent(new Event('DOMContentLoaded'))
   return {
@@ -221,10 +221,16 @@ test('离开页面时释放已打开的串口', async () => {
   assert.deepEqual(called('serial_close'), [{ id: 3 }])
 })
 
-test('主页面 window.close() 走关闭确认，子窗口直接关闭', () => {
+test('页面窗口 window.close() 交给客户端处理，子窗口直接关闭', () => {
   const main = load('bridge.js')
   main.window.close()
   assert.equal(main.called('close_client').length, 1)
+  assert.equal(main.closed(), 0)
+  assert.equal(main.window._allowRequestSerialPortInfo, true)
+  const orphan = load('bridge.js', { label: 'child-1' })
+  orphan.window.close()
+  assert.equal(orphan.closed(), 1)
+  assert.equal(orphan.window._allowRequestSerialPortInfo, undefined)
   const child = load('bridge.js', { opener: main.window })
   child.window.close()
   assert.equal(child.closed(), 1)

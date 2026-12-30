@@ -58,12 +58,16 @@ pub fn relaunch_elevated() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
+    let args: Vec<String> = std::iter::once(ELEVATED.to_string())
+        .chain(crate::launch::args().into_iter().skip(1))
+        .map(|arg| quote(&arg))
+        .collect();
     let result = unsafe {
         ShellExecuteW(
             None,
             w!("runas"),
             &HSTRING::from(exe.as_path()),
-            &HSTRING::from(ELEVATED),
+            &HSTRING::from(args.join(" ")),
             &HSTRING::from(config::program_dir().as_path()),
             SW_SHOWNORMAL,
         )
@@ -337,7 +341,8 @@ unsafe fn keep_kiosk_fullscreen(
     core: &ICoreWebView2,
     window: WebviewWindow,
 ) -> windows::core::Result<()> {
-    if window.label() != crate::window::MAIN || !window.state::<App>().config.kiosk_mode {
+    let page = window.state::<crate::window::Windows>().page(window.label());
+    if !page.is_some_and(|page| page.kiosk_mode) {
         return Ok(());
     }
     let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
@@ -346,8 +351,10 @@ unsafe fn keep_kiosk_fullscreen(
         core.ContainsFullScreenElement(&mut on)?;
         if !on.as_bool() {
             // Tauri 的退出全屏消息是排队执行的；从其他线程发出，才能排在它后面。
-            let app = window.app_handle().clone();
-            std::thread::spawn(move || crate::window::set_fullscreen(&app, true));
+            let window = window.clone();
+            std::thread::spawn(move || {
+                crate::window::set_fullscreen(window.app_handle(), window.label(), true)
+            });
         }
         Ok(())
     }));

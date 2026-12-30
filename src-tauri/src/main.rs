@@ -3,8 +3,10 @@
 mod commands;
 mod config;
 mod i18n;
+mod launch;
 mod loader;
 mod log;
+mod placement;
 mod platform;
 mod serial;
 mod service;
@@ -18,10 +20,14 @@ pub struct App {
     pub config: config::Config,
     pub config_path: PathBuf,
     pub text: &'static i18n::Text,
+    /// 需要当作安全来源的 HTTP 网站；内核启动后不能再增加。
+    pub http_origins: Vec<String>,
 }
 
 fn main() {
     log::install_panic_hook();
+    let args = launch::args();
+    let restored = launch::take_restored();
     let config_path = config::program_dir().join("config.json");
     let loaded = config::Config::load(&config_path);
 
@@ -38,12 +44,11 @@ fn main() {
     }
 
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            window::activate(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            window::activate(app, args)
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(window::Windows::default())
-        .manage(loader::Loader::default())
         .manage(serial::Serial::default())
         .invoke_handler(tauri::generate_handler![
             commands::is_fullscreen,
@@ -89,21 +94,20 @@ fn main() {
             if let Err(e) = platform::set_auto_launch(&config.name, config.auto_launch) {
                 log::error(format!("autoLaunch: {e}"));
             }
-            let configured = !config.start_url.is_empty();
+            for error in config.page_errors() {
+                log::error(error);
+            }
+            let pages = launch::initial(&config, &args, &restored);
+            let http_origins = config::http_origins(config.pages().chain(&pages));
             app.manage(App {
                 config,
                 config_path,
                 text,
+                http_origins,
             });
             // 创建窗口较慢，先在后台启动服务。
             service::guard(&handle);
-            let main = window::open_main(&handle)?;
-            loader::watch(&handle, &main);
-            if configured {
-                loader::start(&handle);
-            } else {
-                commands::show_settings(&handle)?;
-            }
+            window::start(&handle, pages)?;
             Ok(())
         });
     let mut context: tauri::Context = tauri::generate_context!();

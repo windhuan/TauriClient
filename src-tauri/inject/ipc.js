@@ -8,7 +8,7 @@
   // Tauri 在首次请求失败后会一直使用 postMessage。
   const { fetch } = window
   window.fetch = () => Promise.reject(new Error('WebClient uses postMessage'))
-  internals.invoke('is_fullscreen').catch(() => {})
+  internals.invoke('is_fullscreen', { target: env.label }).catch(() => {})
   window.fetch = fetch
 
   // WebKit 的子窗口沿用打开者的脚本和消息通道，返回值只会送到最初的窗口，因此经由它调用。

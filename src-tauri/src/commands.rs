@@ -1,5 +1,11 @@
-use crate::{config, log, window, App};
-use tauri::{AppHandle, State, WebviewWindow};
+use crate::{
+    config::{self, Source},
+    launch, log,
+    window::{self, Windows},
+    App,
+};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -8,13 +14,18 @@ fn text(e: impl ToString) -> String {
 }
 
 #[tauri::command]
-pub async fn is_fullscreen(app: AppHandle) -> bool {
-    window::is_fullscreen(&app)
+pub async fn is_fullscreen(app: AppHandle, window: WebviewWindow, target: String) -> bool {
+    window::is_fullscreen(&app, window::caller(&window, &target).label())
 }
 
 #[tauri::command]
-pub async fn set_fullscreen(app: AppHandle, on: bool) -> Result {
-    window::set_fullscreen(&app, on).map_err(text)
+pub async fn set_fullscreen(
+    app: AppHandle,
+    window: WebviewWindow,
+    target: String,
+    on: bool,
+) -> Result {
+    window::set_fullscreen(&app, window::caller(&window, &target).label(), on).map_err(text)
 }
 
 #[tauri::command]
@@ -28,39 +39,86 @@ pub async fn make_modal(app: AppHandle, window: WebviewWindow, target: String) {
 }
 
 #[tauri::command]
-pub async fn close_client(app: AppHandle) {
-    window::confirm_close(&app);
+pub async fn close_client(app: AppHandle, window: WebviewWindow, target: String) {
+    window::request_close(&app, window::caller(&window, &target).label());
 }
 
+/// 修改窗口所属页面的地址。
 #[tauri::command]
-pub async fn open_settings(app: AppHandle) -> Result {
-    show_settings(&app).map_err(text)
+pub async fn open_settings(app: AppHandle, window: WebviewWindow, target: String) -> Result {
+    let windows = app.state::<Windows>();
+    let root = windows.root(window::caller(&window, &target).label());
+    match windows.page(&root) {
+        // 由启动参数指定的地址不在配置中，无处保存。
+        None | Some(config::Page {
+            source: Source::Url(_),
+            ..
+        }) => Ok(()),
+        Some(_) => show_settings(&app, &root).map_err(text),
+    }
 }
 
-pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
+/// 设置框的标签为 `settings-<页面窗口>`，每个页面窗口各有一个。
+pub fn show_settings(app: &AppHandle, root: &str) -> tauri::Result<()> {
+    // 有其他页面窗口时，多显示一行重启提示。
+    let height = if app.state::<Windows>().pages().len() > 1 {
+        216.0
+    } else {
+        170.0
+    };
     window::open_dialog(
         app,
-        "settings",
+        &format!("settings-{root}"),
         "settings.html",
-        (460.0, 170.0),
-        window::MAIN,
+        (460.0, height),
+        root,
         true,
     )
 }
 
+fn settings_page(window: &WebviewWindow) -> Option<config::Page> {
+    let root = window.label().strip_prefix("settings-")?;
+    window.state::<Windows>().page(root)
+}
+
+#[derive(Default, Serialize)]
+pub struct Address {
+    url: String,
+    name: Option<String>,
+    /// 是否还有其他页面窗口。
+    others: bool,
+}
+
 #[tauri::command]
-pub fn get_start_url(app: State<App>) -> String {
-    app.config.start_url.clone()
+pub fn get_start_url(window: WebviewWindow, windows: State<Windows>) -> Address {
+    settings_page(&window)
+        .map(|page| Address {
+            url: page.url,
+            name: page.name,
+            others: windows.pages().len() > 1,
+        })
+        .unwrap_or_default()
 }
 
 /// 保存后重启客户端，使新地址和对应的内核参数一起生效。
 #[tauri::command]
-pub async fn save_start_url(handle: AppHandle, app: State<'_, App>, url: String) -> Result {
+pub async fn save_start_url(
+    handle: AppHandle,
+    app: State<'_, App>,
+    window: WebviewWindow,
+    url: String,
+) -> Result {
+    let Some(page) = settings_page(&window) else {
+        return Ok(());
+    };
     let url = config::normalize_url(&url).ok_or(app.text.invalid_address)?;
-    config::save_start_url(&app.config_path, &url).map_err(|e| {
-        log::error(&e);
-        e
-    })?;
+    app.config
+        .save_url(&app.config_path, &page, &url)
+        .map_err(|e| {
+            log::error(&e);
+            e
+        })?;
+    launch::remember(&handle.state::<Windows>().pages());
     handle.request_restart();
     Ok(())
 }
@@ -69,7 +127,6 @@ pub async fn save_start_url(handle: AppHandle, app: State<'_, App>, url: String)
 mod find {
     use super::*;
     use crate::platform;
-    use tauri::Manager;
 
     /// 标签格式为 `find-<目标窗口>`。
     #[tauri::command]

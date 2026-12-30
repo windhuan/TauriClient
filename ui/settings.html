@@ -7,8 +7,9 @@
   </head>
   <body>
     <form class="dialog" id="form">
-      <label for="url" data-t="serverAddress"></label>
+      <label for="url" id="label" data-t="serverAddress"></label>
       <input id="url" autofocus spellcheck="false" autocomplete="off" placeholder="http://" />
+      <p class="notice" id="notice" data-t="restartNotice" hidden></p>
       <p class="error" id="error"></p>
       <div class="buttons">
         <button type="button" id="cancel" data-t="cancel"></button>
@@ -17,7 +18,9 @@
     </form>
     <script src="dialog.js"></script>
     <script>
-      invoke('get_start_url').then((url) => {
+      invoke('get_start_url').then(({ url, name, others }) => {
+        if (name) $('label').textContent += ` (${name})`
+        $('notice').hidden = !others
         $('url').value = url
         $('url').select()
       })

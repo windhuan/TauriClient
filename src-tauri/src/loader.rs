@@ -1,14 +1,17 @@
-use crate::{log, platform, service, window, App};
+use crate::{
+    config::{Page, Source},
+    log, platform, service, window, App,
+};
 use std::{
     net::{IpAddr, TcpStream, ToSocketAddrs},
     sync::{
         atomic::{AtomicU8, Ordering},
-        OnceLock,
+        Arc,
     },
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
 const WAITING: u8 = 0;
 const NAVIGATING: u8 = 1;
@@ -17,43 +20,38 @@ const LOADED: u8 = 2;
 /// 从首次连接起，持续失败多久后显示错误提示。
 const SHOW_ERROR_AFTER: Duration = Duration::from_secs(10);
 
-#[derive(Default)]
-pub struct Loader {
+/// 一个页面窗口的首次加载。
+struct Loader {
+    app: AppHandle,
+    label: String,
+    url: Url,
+    /// 能否按 Ctrl+P 修改地址。
+    editable: bool,
     phase: AtomicU8,
-    started: OnceLock<Instant>,
+    started: Instant,
 }
 
-/// 反复检测服务器，可连接后打开 `startUrl`。
-pub fn start(app: &AppHandle) {
-    let Ok(url) = app.state::<App>().config.start_url.parse::<Url>() else {
+/// 反复检测服务器，可连接后在窗口中打开 `page` 的地址。
+pub fn attach(window: &WebviewWindow, page: &Page) {
+    let Ok(url) = page.url.parse::<Url>() else {
         return;
     };
-    app.state::<Loader>().started.get_or_init(Instant::now);
-    let interval = if is_loopback(&url) {
-        Duration::from_millis(300)
-    } else {
-        Duration::from_secs(1)
-    };
-    let app = app.clone();
-    thread::spawn(move || {
-        while !reachable(&url) {
-            report_failure(&app, &url);
-            thread::sleep(interval);
-        }
-        app.state::<Loader>()
-            .phase
-            .store(NAVIGATING, Ordering::SeqCst);
-        if let Some(main) = app.get_webview_window(window::MAIN) {
-            if let Err(e) = main.navigate(url) {
-                log::error(format!("navigate: {e}"));
-            }
-        }
+    let loader = Arc::new(Loader {
+        app: window.app_handle().clone(),
+        label: window.label().into(),
+        url,
+        editable: !matches!(page.source, Source::Url(_)),
+        phase: AtomicU8::new(WAITING),
+        started: Instant::now(),
     });
+    let watcher = loader.clone();
+    // 平台不能报告加载结果时，视为导航后即成功。
+    platform::watch_navigation(window, move |url, ok| on_navigation(&watcher, url, ok));
+    thread::spawn(move || loader.connect());
 }
 
 /// 端口通了但页面仍加载失败时，回到等待页继续重试。只处理启动时的首次加载。
-pub fn on_navigation(app: &AppHandle, url: &str, ok: bool) {
-    let loader = app.state::<Loader>();
+fn on_navigation(loader: &Arc<Loader>, url: &str, ok: bool) {
     if window::is_local(url) {
         return;
     }
@@ -66,31 +64,58 @@ pub fn on_navigation(app: &AppHandle, url: &str, ok: bool) {
     {
         return;
     }
-    let app = app.clone();
+    let loader = loader.clone();
     thread::spawn(move || {
-        if let Some(main) = app.get_webview_window(window::MAIN) {
-            let _ = main.navigate(window::local_url());
+        if let Some(window) = loader.window() {
+            let _ = window.navigate(window::local_url());
         }
         thread::sleep(Duration::from_secs(1));
-        if let Ok(url) = app.state::<App>().config.start_url.parse() {
-            report_failure(&app, &url);
-        }
-        start(&app);
+        loader.report_failure();
+        loader.connect();
     });
 }
 
-fn report_failure(app: &AppHandle, url: &Url) {
-    let loader = app.state::<Loader>();
-    if loader.started.get_or_init(Instant::now).elapsed() < SHOW_ERROR_AFTER {
-        return;
+impl Loader {
+    /// 窗口已关闭时返回 `None`。
+    fn window(&self) -> Option<WebviewWindow> {
+        self.app.get_webview_window(&self.label)
     }
-    let text = app.state::<App>().text;
-    let message = serde_json::json!([
-        format!("{} {url}", text.cannot_connect),
-        text.change_address_hint
-    ]);
-    if let Some(main) = app.get_webview_window(window::MAIN) {
-        let _ = main.eval(format!("window.showError?.(...{message})"));
+
+    fn connect(&self) {
+        let interval = if is_loopback(&self.url) {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_secs(1)
+        };
+        while !reachable(&self.url) {
+            if self.window().is_none() {
+                return;
+            }
+            self.report_failure();
+            thread::sleep(interval);
+        }
+        self.phase.store(NAVIGATING, Ordering::SeqCst);
+        if let Some(window) = self.window() {
+            if let Err(e) = window.navigate(self.url.clone()) {
+                log::error(format!("navigate: {e}"));
+            }
+        }
+    }
+
+    fn report_failure(&self) {
+        if self.started.elapsed() < SHOW_ERROR_AFTER {
+            return;
+        }
+        let text = self.app.state::<App>().text;
+        let hint = if self.editable {
+            text.change_address_hint
+        } else {
+            ""
+        };
+        let message = serde_json::json!([format!("{} {}", text.cannot_connect, self.url), hint]);
+        if let Some(window) = self.window() {
+            let _ = window.eval(format!("window.showError?.(...{message})"));
+        }
     }
 }
 
@@ -119,12 +144,6 @@ fn reachable(url: &Url) -> bool {
     (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
         addrs.any(|a| TcpStream::connect_timeout(&a, timeout).is_ok())
     })
-}
-
-/// 平台不能报告加载结果时，视为导航后即成功。
-pub fn watch(app: &AppHandle, main: &tauri::WebviewWindow) {
-    let handle = app.clone();
-    platform::watch_navigation(main, move |url, ok| on_navigation(&handle, url, ok));
 }
 
 #[cfg(test)]

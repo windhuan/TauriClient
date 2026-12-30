@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "page",
   "description": "远程网页可用的接口。与旧版一致，对所有来源开放。",
-  "windows": ["main", "child-*"],
+  "windows": ["main-*", "child-*"],
   "remote": { "urls": ["http://*:*", "https://*:*"] },
   "permissions": [
     "core:webview:allow-set-webview-zoom",
